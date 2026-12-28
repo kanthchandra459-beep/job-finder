@@ -124,7 +124,7 @@ export function createApp(db) {
   const customSources = (userId) => db.prepare('SELECT id, data FROM sources WHERE user_id = ?').all(userId).map((r) => ({ ...JSON.parse(r.data), id: `own-${r.id}`, own: true }));
   app.get('/api/profiles/:pid/sources', (req, res) => {
     const p = getProfile(req);
-    res.json({ sources: [...directory, ...customSources(req.user.id)].map((s) => ({ id: s.id, name: s.name, sector: s.sector, area: s.area, own: s.own, url: s.kind === 'page' ? s.page : boards[s.kind].url(s), needsKey: s.kind === 'usajobs' && !boards.usajobs.ready() })), outside: outsideLinks(p) });
+    res.json({ sources: [...directory, ...customSources(req.user.id)].filter((s) => !s.browserOnly).map((s) => ({ id: s.id, name: s.name, sector: s.sector, area: s.area, own: s.own, url: s.kind === 'page' ? s.page : boards[s.kind].url(s), needsKey: s.kind === 'usajobs' && !boards.usajobs.ready() })), outside: outsideLinks(p) });
   });
   app.post('/api/sources', async (req, res) => {
     need(readLimit(req.user.id), 429, 'Too many pages this hour. Try again later.');

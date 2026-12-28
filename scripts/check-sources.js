@@ -5,7 +5,7 @@ import { pool } from '../src/net.js';
 
 const terms = process.argv.slice(2).length ? process.argv.slice(2) : ['engineer'];
 let failed = 0;
-await pool(directory, 5, async (s) => {
+await pool(directory.filter((s) => !s.browserOnly), 5, async (s) => {
   try {
     const jobs = await boards[s.kind].list(s, { terms, locations: [], remote: true });
     let d = jobs[0]; if (d && !d.description && boards[s.kind].detail) d = { ...d, ...(await boards[s.kind].detail(s, d)) };

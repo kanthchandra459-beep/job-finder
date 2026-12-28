@@ -57,6 +57,7 @@ export function fakeBoards(url, init = {}) {
     { title: 'DevOps Lead', externalPath: '/job/Wake-County/DevOps-Lead_1', locationsText: 'Wake County', postedOn: 'Posted Today' },
     { title: 'Park Ranger', externalPath: '/job/Asheville/Park-Ranger_2', locationsText: 'Asheville' }] });
   if (u.includes('nc.wd108')) return reply({ jobPostingInfo: { jobDescription: `<p>${POSTING.replace(/\n• /g, '</p><li>').replace(/\n/g, '</p><p>')}</p>`, location: 'Raleigh, NC', startDate: new Date().toISOString().slice(0, 10), externalUrl: 'https://nc.wd108.myworkdayjobs.com/NC_Careers/job/DevOps-Lead_1' } });
+  if (u.includes('gohealthuc')) return new Response('<html>Security Check</html>', { status: 429, headers: { 'cf-mitigated': 'challenge' } });
   if (u.includes('boards/cloudbeds/')) return reply({ jobs: [
     { id: 1, title: 'Senior DevOps Engineer', location: { name: 'Remote - US' }, absolute_url: 'https://job-boards.greenhouse.io/cloudbeds/jobs/1', content: '&lt;h3&gt;Requirements&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Kubernetes&lt;/li&gt;&lt;li&gt;AWS and Golang&lt;/li&gt;&lt;li&gt;Datadog&lt;/li&gt;&lt;li&gt;Python&lt;/li&gt;&lt;/ul&gt;', first_published: '2026-12-20' },
     { id: 2, title: 'DevOps Engineer', location: { name: 'Remote - India' }, absolute_url: 'https://x', content: 'x' }] });

@@ -1,26 +1,50 @@
 // Employers searched out of the box. Anyone can add more by careers page address.
 const wd = (id, name, sector, tenant, shard, site, area = 'US') => ({ id, name, sector, area, kind: 'workday', tenant, shard, site });
+// These sites check that a visitor is a person, so the app links to them and doesn't search them.
+const asks = (s) => ({ ...s, browserOnly: true });
 const gh = (id, name, sector, slug = id) => ({ id, name, sector, area: 'US', kind: 'greenhouse', slug });
 const ash = (id, name, sector, slug = id) => ({ id, name, sector, area: 'US', kind: 'ashby', slug });
+const sr = (id, name, sector, slug) => ({ id, name, sector, area: 'US', kind: 'smartrecruiters', slug });
 const lv = (id, name, sector, slug) => ({ id, name, sector, area: 'US', kind: 'lever', slug });
 
 export const SECTORS = ['Government', 'Healthcare', 'Technology and products', 'Finance and insurance', 'Other'];
 
 export const directory = [
   wd('nc-state', 'State of North Carolina', 'Government', 'nc', 'wd108', 'NC_Careers', 'NC'),
-  wd('or-state', 'State of Oregon', 'Government', 'oregon', 'wd5', 'SOR_External_Career_Site', 'OR'),
+  asks(wd('or-state', 'State of Oregon', 'Government', 'oregon', 'wd5', 'SOR_External_Career_Site', 'OR')),
   { id: 'usajobs', name: 'US federal government (USAJOBS)', sector: 'Government', area: 'US', kind: 'usajobs' },
+  gh('navapbc', 'Nava (builds government services)', 'Government'),
+  gh('oddball', 'Oddball (federal contractor)', 'Government'),
+  gh('codeforamerica', 'Code for America', 'Government'),
 
   wd('advocate', 'Advocate Health (Atrium Health)', 'Healthcare', 'aah', 'wd115', 'External'),
-  wd('cvs', 'CVS Health', 'Healthcare', 'cvshealth', 'wd1', 'CVS_Health_Careers'),
-  wd('cardinal', 'Cardinal Health', 'Healthcare', 'cardinalhealth', 'wd1', 'EXT'),
-  wd('mckesson', 'McKesson', 'Healthcare', 'mckesson', 'wd3', 'External_Careers'),
-  wd('bd', 'BD (Becton Dickinson)', 'Healthcare', 'bdx', 'wd1', 'EXTERNAL_CAREER_SITE_USA'),
-  wd('healthcatalyst', 'Health Catalyst', 'Healthcare', 'healthcatalyst', 'wd5', 'healthcatalystcareers'),
-  wd('marathon', 'Marathon Health', 'Healthcare', 'marathonhealth', 'wd501', 'Marathon-Health-Careers'),
+  asks(wd('cvs', 'CVS Health', 'Healthcare', 'cvshealth', 'wd1', 'CVS_Health_Careers')),
+  asks(wd('cardinal', 'Cardinal Health', 'Healthcare', 'cardinalhealth', 'wd1', 'EXT')),
+  asks(wd('mckesson', 'McKesson', 'Healthcare', 'mckesson', 'wd3', 'External_Careers')),
+  asks(wd('bd', 'BD (Becton Dickinson)', 'Healthcare', 'bdx', 'wd1', 'EXTERNAL_CAREER_SITE_USA')),
+  asks(wd('healthcatalyst', 'Health Catalyst', 'Healthcare', 'healthcatalyst', 'wd5', 'healthcatalystcareers')),
+  asks(wd('marathon', 'Marathon Health', 'Healthcare', 'marathonhealth', 'wd501', 'Marathon-Health-Careers')),
   wd('gohealth', 'GoHealth Urgent Care', 'Healthcare', 'gohealthuc', 'wd12', 'external'),
   gh('oshihealth', 'Oshi Health', 'Healthcare'),
   gh('waymark', 'Waymark', 'Healthcare'),
+  sr('abbvie', 'AbbVie', 'Healthcare', 'AbbVie'),
+  sr('eurofins', 'Eurofins', 'Healthcare', 'Eurofins'),
+  lv('aledade', 'Aledade', 'Healthcare', 'aledade'),
+  lv('includedhealth', 'Included Health', 'Healthcare', 'includedhealth'),
+  lv('imo-online', 'IMO Health', 'Healthcare', 'imo-online'),
+  gh('doximity', 'Doximity', 'Healthcare'),
+  gh('healthverity', 'HealthVerity', 'Healthcare'),
+  gh('honor', 'Honor', 'Healthcare'),
+  gh('modernhealth', 'Modern Health', 'Healthcare'),
+  gh('talkspace', 'Talkspace', 'Healthcare'),
+  gh('collectivehealth', 'Collective Health', 'Healthcare'),
+  ash('commure', 'Commure', 'Healthcare'),
+  ash('headway', 'Headway', 'Healthcare'),
+  ash('hims-and-hers', 'Hims and Hers', 'Healthcare'),
+  ash('candidhealth', 'Candid Health', 'Healthcare'),
+  ash('assorthealth', 'Assort Health', 'Healthcare'),
+  ash('tennr', 'Tennr', 'Healthcare'),
+  ash('function-health', 'Function Health', 'Healthcare'),
   lv('accompany', 'Accompany Health', 'Healthcare', 'AccompanyHealth'),
   gh('cloverhealth', 'Clover Health', 'Healthcare'),
   gh('flatironhealth', 'Flatiron Health', 'Healthcare'),
@@ -36,13 +60,17 @@ export const directory = [
   lv('lyrahealth', 'Lyra Health', 'Healthcare', 'lyrahealth'),
   lv('veeva', 'Veeva Systems', 'Healthcare', 'veeva'),
 
-  wd('workday', 'Workday', 'Technology and products', 'workday', 'wd5', 'Workday'),
+  asks(wd('workday', 'Workday', 'Technology and products', 'workday', 'wd5', 'Workday')),
   gh('cloudbeds', 'Cloudbeds', 'Technology and products'),
   gh('zetaglobal', 'Zeta Global', 'Technology and products'),
   gh('armada', 'Armada', 'Technology and products'),
   gh('gp', 'G-P (Globalization Partners)', 'Technology and products', 'globalizationpartners'),
   gh('torq', 'Torq', 'Technology and products'),
   gh('trace3', 'Trace3', 'Technology and products'),
+  gh('sas', 'SAS (Cary)', 'Technology and products'),
+  gh('justworks', 'Justworks', 'Technology and products'),
+  gh('axon', 'Axon', 'Technology and products'),
+  sr('nielseniq', 'NielsenIQ', 'Technology and products', 'NielsenIQ'),
   gh('bandwidth', 'Bandwidth (Raleigh)', 'Technology and products'),
   gh('pendo', 'Pendo (Raleigh)', 'Technology and products'),
   gh('epicgames', 'Epic Games (Cary)', 'Technology and products'),
@@ -86,10 +114,11 @@ export const directory = [
   lv('palantir', 'Palantir', 'Technology and products', 'palantir'),
   lv('zoox', 'Zoox', 'Technology and products', 'zoox'),
 
-  wd('humana', 'Humana', 'Finance and insurance', 'humana', 'wd5', 'Humana_External_Career_Site'),
-  wd('bcbsnc', 'Blue Cross NC', 'Finance and insurance', 'bcbsnc', 'wd5', 'BCBSNC', 'NC'),
-  wd('alight', 'Alight', 'Finance and insurance', 'alight', 'wd5', 'Careers'),
+  asks(wd('humana', 'Humana', 'Finance and insurance', 'humana', 'wd5', 'Humana_External_Career_Site')),
+  asks(wd('bcbsnc', 'Blue Cross NC', 'Finance and insurance', 'bcbsnc', 'wd5', 'BCBSNC', 'NC')),
   gh('topstep', 'Topstep', 'Finance and insurance', 'topsteptrader'),
+  gh('lendingtree', 'LendingTree (Charlotte)', 'Finance and insurance'),
+  sr('experian', 'Experian', 'Finance and insurance', 'Experian'),
   gh('affirm', 'Affirm', 'Finance and insurance'),
   gh('brex', 'Brex', 'Finance and insurance'),
   gh('chime', 'Chime', 'Finance and insurance'),
@@ -102,7 +131,12 @@ export const directory = [
   ash('ramp', 'Ramp', 'Finance and insurance'),
   lv('wealthfront', 'Wealthfront', 'Finance and insurance', 'wealthfront'),
 
-  wd('carmax', 'CarMax', 'Other', 'carmax', 'wd1', 'External'),
+  gh('redventures', 'Red Ventures (Charlotte)', 'Other'),
+  gh('andurilindustries', 'Anduril', 'Other'),
+  gh('spacex', 'SpaceX', 'Other'),
+  sr('boschgroup', 'Bosch', 'Other', 'BoschGroup'),
+  sr('sutherland', 'Sutherland', 'Other', 'Sutherland'),
+  asks(wd('carmax', 'CarMax', 'Other', 'carmax', 'wd1', 'External')),
 ];
 
 // State job portals. Most have no open feed, so the app links to them.

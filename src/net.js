@@ -45,11 +45,12 @@ export async function fetchPage(address, hops = 4) {
     const req = https.get(url, { lookup: publicLookup, headers: { ...HEADERS, accept: 'text/html,application/xhtml+xml' }, signal: AbortSignal.timeout(20000) }, (r) => {
       const chunks = []; let size = 0;
       r.on('data', (c) => { size += c.length; if (size > MAX_BYTES) req.destroy(new Error('That page is too large to read.')); else chunks.push(c); });
-      r.on('end', () => resolve({ status: r.statusCode, location: r.headers.location, body: Buffer.concat(chunks).toString('utf8') }));
+      r.on('end', () => resolve({ status: r.statusCode, location: r.headers.location, check: r.headers['cf-mitigated'], body: Buffer.concat(chunks).toString('utf8') }));
       r.on('error', reject);
     });
     req.on('error', reject);
   });
+  personOnly(res.check);
   if (res.status >= 300 && res.status < 400 && res.location) {
     if (!hops) throw new Error('That page redirects too many times.');
     return fetchPage(new URL(res.location, url).href, hops - 1);
@@ -68,6 +69,7 @@ export async function fetchJson(url, opts = {}) {
   const shared = new URL(url).hostname.match(/\.(wd\d+)\.myworkdayjobs\.com$/)?.[1];
   if (shared) await waitTurn(shared, Number(process.env.WORKDAY_GAP_MS || 700));
   let res = await send(url, opts);
+  personOnly(res.headers.get('cf-mitigated'));
   if (res.status === 429) { // asked to slow down: wait as told, then try once more
     const ms = Math.min(30, Number(res.headers.get('retry-after')) || 8) * 1000;
     await (shared ? waitTurn(shared, ms) : sleep(ms));
@@ -77,13 +79,16 @@ export async function fetchJson(url, opts = {}) {
   return res.json();
 }
 
+// Some sites check that a visitor is a person. The app respects that and doesn't try to get around it.
+const personOnly = (mark) => { if (mark === 'challenge') throw new Error('This site only lets people in, not apps. Open it yourself and use "Add a job".'); };
+
 function send(url, { method = 'GET', body, headers = {} }) {
   return fetch(url, {
     method,
     headers: { ...HEADERS, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
     body: body && JSON.stringify(body),
     redirect: 'error',
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(60000),
   });
 }
 

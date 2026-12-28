@@ -6,6 +6,9 @@ import { htmlToText } from '../text.js';
 
 const enc = encodeURIComponent;
 const iso = (d) => { const t = new Date(d); return d && !isNaN(t) ? t.toISOString().slice(0, 10) : ''; };
+// Country codes such as DE or IN look like US states, so other countries are spelled out.
+const countries = new Intl.DisplayNames(['en'], { type: 'region' });
+const country = (c) => (/^[a-z]{2}$/i.test(c || '') ? (/^us$/i.test(c) ? 'US' : countries.of(c.toUpperCase())) : c);
 const RESERVED = new Set(['embed', 'v1', 'api', 'jobs', 'www', 'wday', 'job-board', 'posting-api']);
 const slug = (m) => (m && !RESERVED.has(m[1].toLowerCase()) ? { slug: m[1] } : null);
 
@@ -63,7 +66,7 @@ export const boards = {
         const r = await fetchJson(`https://api.smartrecruiters.com/v1/companies/${enc(c.slug)}/postings?limit=100&q=${enc(q)}`);
         for (const j of r.content || []) {
           seen.set(j.id, {
-            ref: j.id, title: j.name, location: [j.location?.city, j.location?.region, j.location?.country?.toUpperCase()].filter(Boolean).join(', '),
+            ref: j.id, title: j.name, location: [j.location?.city, j.location?.region, country(j.location?.country)].filter(Boolean).join(', '),
             remote: Boolean(j.location?.remote), url: `https://jobs.smartrecruiters.com/${enc(c.slug)}/${enc(j.id)}`, posted: iso(j.releasedDate), type: j.typeOfEmployment?.label || '',
           });
         }

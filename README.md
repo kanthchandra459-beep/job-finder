@@ -45,8 +45,8 @@ The `Dockerfile` runs it on any container host. Serve it over HTTPS, keep `/app/
 
 ## Limits
 
-- LinkedIn, Indeed and governmentjobs.com have no open feed. The app links to a filled-in search there, and "Add a job" brings a posting back.
-- Workday's job feed is the one its careers pages use, not a documented API, so it can change.
+- LinkedIn, Indeed and governmentjobs.com have no open feed the app can use. The app links to a filled-in search there, and "Add a job" brings a posting back.
+- Workday's job feed is the one its careers pages use, not a documented API, so it can change. Many Workday sites (CVS, Humana, McKesson, State of Oregon and others) check that a visitor is a person. The app doesn't try to get around that: it links to them with the search filled in.
 - Skill matching uses a built-in list (`src/skills.js`), strongest for IT, healthcare, finance, office and trade work. Requirements it can't judge are marked Check.
 
 ## Development

@@ -27,7 +27,8 @@ test('a whole search, from resume to sent application', async () => {
 
   await me('POST', `${P}/search`, {}); let s; do { await new Promise((r) => setTimeout(r, 30)); s = (await me('GET', `${P}/search`)).data; } while (s.running);
   const at = (k) => s.report.find((r) => r.id === k);
-  assert.deepEqual([at('nc-state').read, at('nc-state').kept], [2, 1]); assert.equal(at('cloudbeds').kept, 1, 'the job in India is left out'); assert.match(at('cvs').error, /503/, 'a failed source is reported'); assert.ok(!at('or-state'), 'other states are not searched');
+  assert.deepEqual([at('nc-state').read, at('nc-state').kept], [2, 1]); assert.equal(at('cloudbeds').kept, 1, 'the job in India is left out'); assert.match(at('torq').error, /503/, 'a failed source is reported'); assert.match(at('gohealth').error, /only lets people in/); assert.ok(!at('cvs'), 'sites that ask for a person are not searched');
+  const places = (await me('GET', `${P}/sources`)).data; assert.ok(places.outside.some((o) => o.name === 'CVS Health' && o.url.endsWith('?q=devops'))); assert.ok(!places.outside.some((o) => /Oregon/.test(o.name))); assert.ok(!at('or-state'), 'other states are not searched');
   const jobs = (await me('GET', `${P}/jobs`)).data; assert.equal(jobs.length, 2); const top = jobs[0]; assert.equal(top.employer, 'State of North Carolina'); assert.equal(top.location, 'Raleigh, NC');
 
   const dash = async () => (await me('GET', `${P}/dashboard`)).data; let d = await dash();

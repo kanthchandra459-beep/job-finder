@@ -24,7 +24,7 @@ export function saveJob(db, sourceId, job) {
 // Searches every chosen source. One that fails is reported and never stops the others.
 export async function runSearch(db, profileId, profile, custom = [], onProgress = () => {}) {
   const all = [...directory, ...custom];
-  const picked = all.filter((s) => !profile.skipSources.includes(s.id)
+  const picked = all.filter((s) => !s.browserOnly && !profile.skipSources.includes(s.id)
     && (s.area === 'US' || !s.area || profile.locations.some((l) => stateOf(l) === s.area)));
   const query = { terms: searchTerms(profile.targetRoles), locations: profile.locations, remote: profile.remote };
   let done = 0;
@@ -61,13 +61,16 @@ export async function runSearch(db, profileId, profile, custom = [], onProgress 
 // Sites that don't offer a feed: opened by the person with the search filled in.
 export function outsideLinks(profile) {
   const role = profile.targetRoles[0] || ''; const place = profile.locations[0] || (profile.remote ? 'Remote' : '');
+  const query = searchTerms(profile.targetRoles)[0] || '';
   const q = encodeURIComponent(role), l = encodeURIComponent(place);
   const states = [...new Set(profile.locations.map(stateOf).filter(Boolean))];
+  const people = directory.filter((s) => s.browserOnly && (s.area === 'US' || states.includes(s.area)));
   return [
     ...states.filter((s) => statePortals[s]).map((s) => ({ name: `${s} state jobs`, url: statePortals[s] })),
     { name: 'City, county and state jobs', url: `https://www.governmentjobs.com/jobs?keyword=${q}&location=${l}` },
     { name: 'USAJOBS', url: `https://www.usajobs.gov/Search/Results?k=${q}&l=${l}` },
     { name: 'LinkedIn', url: `https://www.linkedin.com/jobs/search/?keywords=${q}&location=${l}` },
+    ...people.map((s) => ({ name: s.name, url: `${boards[s.kind].url(s)}?q=${encodeURIComponent(query)}` })),
     { name: 'Indeed', url: `https://www.indeed.com/jobs?q=${q}&l=${l}` },
   ];
 }
