@@ -11,6 +11,7 @@ import { runSearch, saveJob, outsideLinks } from './sources/index.js';
 import { scoreJob, titleRelevance } from './match.js';
 import { buildVariants, applyAiWording, fingerprint } from './tailor.js';
 import { resumePdf } from './pdf.js';
+import { buildDashboard } from './dashboard.js';
 
 class Problem extends Error { constructor(status, message) { super(message); this.status = status; } }
 const need = (ok, status, message) => { if (!ok) throw new Problem(status, message); };
@@ -132,12 +133,18 @@ export function createApp(db) {
 
   // ---------- Jobs ----------
   const getJob = (p, jid) => { const r = db.prepare('SELECT j.data FROM jobs j JOIN matches m ON m.job_id = j.id WHERE m.profile_id = ? AND j.id = ?').get(p.id, jid); need(r, 404, 'That job was not found.'); return JSON.parse(r.data); };
-  app.get('/api/profiles/:pid/jobs', (req, res) => {
-    const p = getProfile(req);
+  const scoredJobs = (p) => {
     const rows = db.prepare('SELECT j.data, a.status FROM matches m JOIN jobs j ON j.id = m.job_id LEFT JOIN applications a ON a.job_id = j.id AND a.profile_id = m.profile_id WHERE m.profile_id = ? AND m.hidden = 0 ORDER BY m.seen DESC LIMIT 600').all(p.id);
     const order = { Good: 3, Fair: 2, Low: 1, Unknown: 0, 'Ruled out': -1 };
-    res.json(rows.map(({ data, status }) => { const j = JSON.parse(data); const s = scoreJob(j, p); return { id: j.id, title: j.title, employer: j.employer, sector: j.sector, rel: titleRelevance(j.title, p.targetRoles), location: j.location, remote: j.remote, posted: j.posted, pay: j.pay, fit: s.fit, outlook: s.outlook, status }; })
-      .sort((a, b) => order[b.outlook] - order[a.outlook] || (b.fit ?? -1) * (0.5 + b.rel / 2) - (a.fit ?? -1) * (0.5 + a.rel / 2)));
+    return rows.map(({ data, status }) => { const j = JSON.parse(data); const s = scoreJob(j, p); return { id: j.id, title: j.title, employer: j.employer, sector: j.sector, rel: titleRelevance(j.title, p.targetRoles), location: j.location, remote: j.remote, posted: j.posted, pay: j.pay, fit: s.fit, outlook: s.outlook, missing: s.skills.missing, status }; })
+      .sort((a, b) => order[b.outlook] - order[a.outlook] || (b.fit ?? -1) * (0.5 + b.rel / 2) - (a.fit ?? -1) * (0.5 + a.rel / 2));
+  };
+  const listApps = (p) => db.prepare('SELECT a.id, a.status, a.updated, j.data FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.profile_id = ? ORDER BY a.updated DESC').all(p.id).map((r) => { const j = JSON.parse(r.data); return { id: r.id, status: r.status, updated: r.updated, jobId: j.id, title: j.title, employer: j.employer, location: j.location }; });
+  app.get('/api/profiles/:pid/jobs', (req, res) => res.json(scoredJobs(getProfile(req)).map(({ missing, ...j }) => j)));
+  app.get('/api/profiles/:pid/dashboard', (req, res) => {
+    const p = getProfile(req); const last = db.prepare("SELECT MAX(m.seen) t FROM matches m JOIN jobs j ON j.id = m.job_id WHERE m.profile_id = ? AND j.source NOT LIKE 'added-%'").get(p.id).t;
+    const finished = searches.get(p.id)?.finished; const at = Math.max(last || 0, finished ? Date.parse(finished) : 0);
+    res.json(buildDashboard(p, scoredJobs(p), listApps(p), at ? new Date(at).toISOString() : null));
   });
   app.get('/api/profiles/:pid/jobs/:jid', (req, res) => { const p = getProfile(req); const job = getJob(p, req.params.jid); const a = db.prepare('SELECT id, status FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); res.json({ job, score: scoreJob(job, p), application: a || null }); });
   app.post('/api/profiles/:pid/jobs/:jid/hide', (req, res) => { const p = getProfile(req); db.prepare('UPDATE matches SET hidden = 1 WHERE profile_id = ? AND job_id = ?').run(p.id, req.params.jid); res.json({ ok: true }); });
@@ -178,10 +185,7 @@ export function createApp(db) {
       .run(p.id, job.id, JSON.stringify(variants), log(old || { history: '[]' }, old ? 'Resume made again' : 'Resume made'), now());
     res.json({ id: db.prepare('SELECT id FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id).id, note });
   });
-  app.get('/api/profiles/:pid/applications', (req, res) => {
-    const p = getProfile(req);
-    res.json(db.prepare('SELECT a.id, a.status, a.updated, j.data FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.profile_id = ? ORDER BY a.updated DESC').all(p.id).map((r) => { const j = JSON.parse(r.data); return { id: r.id, status: r.status, updated: r.updated, jobId: j.id, title: j.title, employer: j.employer, location: j.location }; }));
-  });
+  app.get('/api/profiles/:pid/applications', (req, res) => res.json(listApps(getProfile(req))));
   app.get('/api/profiles/:pid/applications/:aid', (req, res) => res.json(view(getApp(req))));
   app.get('/api/profiles/:pid/applications/:aid/resume.pdf', async (req, res) => {
     const { p, variants, job } = getApp(req); const v = variants.find((x) => x.key === req.query.v); need(v, 404, 'That version was not found.');

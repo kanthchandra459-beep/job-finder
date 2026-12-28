@@ -18,6 +18,8 @@ Accounts, resumes and applications are stored in the `data` folder on the comput
 4. **Resume.** Three versions per job, a list of what changed, and a PDF that applicant tracking systems can read.
 5. **Apply.** You approve one version for one job. Only then does the app link to the employer's form and let you mark it as sent. If the resume or contact details change, the approval lapses. The app never submits an application.
 
+The **dashboard** is the first page: next steps, good matches, applications by stage, and the skills employers ask for most that the profile lacks.
+
 ## Optional settings
 
 Copy `.env.example` to `.env`.
