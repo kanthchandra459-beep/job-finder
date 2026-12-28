@@ -50,6 +50,11 @@ test('a whole search, from resume to sent application', async () => {
   const other = browser(); await other('POST', '/signup', { email: 'b@example.com', password: 'another long pw' });
   for (const x of [P, `${P}/dashboard`, `${P}/jobs`, A, `${A}/resume.pdf?v=lead`]) assert.equal((await other('GET', x)).status, 404, 'accounts can not see each other');
   assert.equal((await me('POST', '/logout', {}, {})).status, 403, 'requests from other sites are refused');
-  assert.equal((await me('DELETE', '/me', { password: 'wrong' })).status, 403); assert.equal((await me('DELETE', '/me', { password: 'long enough pw' })).status, 200);
-  assert.equal((await me('POST', '/login', { email: 'a@example.com', password: 'long enough pw' })).status, 401);
+  const saved = (await me('GET', '/export')).data; assert.equal(saved.people[0].applications.length, 1); assert.equal((await other('GET', '/export')).data.people.length, 0);
+  const phone = browser(); await phone('POST', '/login', { email: 'a@example.com', password: 'long enough pw' }); assert.equal((await phone('GET', P)).status, 200);
+  assert.equal((await me('POST', '/password', { password: 'wrong', next: 'a brand new pw' })).status, 403); assert.equal((await me('POST', '/password', { password: 'long enough pw', next: 'a brand new pw' })).status, 200);
+  assert.equal((await phone('GET', P)).status, 401, 'a new password signs out other devices'); assert.equal((await me('GET', P)).status, 200);
+  assert.equal((await me('DELETE', '/me', { password: 'wrong' })).status, 403); assert.equal((await me('DELETE', '/me', { password: 'a brand new pw' })).status, 200);
+  assert.equal((await me('POST', '/login', { email: 'a@example.com', password: 'a brand new pw' })).status, 401);
+  let last; for (let i = 0; i < 11; i++) last = await me('POST', '/login', { email: 'b@example.com', password: 'guess' }); assert.equal(last.status, 429, 'guessing is stopped');
 });

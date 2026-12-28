@@ -1,4 +1,5 @@
 import express from 'express';
+import { randomInt } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, decoyHash, createSession, readSession, endSession, rateLimiter } from './auth.js';
 import { Profile, emptyProfile } from './profile.js';
@@ -15,6 +16,8 @@ import { buildDashboard } from './dashboard.js';
 
 class Problem extends Error { constructor(status, message) { super(message); this.status = status; } }
 const need = (ok, status, message) => { if (!ok) throw new Problem(status, message); };
+// Ids are never reused, so nothing left from a deleted person can reach a new one.
+const newId = () => randomInt(1, 2 ** 47);
 const now = () => new Date().toISOString();
 const AFTER_APPROVAL = ['applied', 'interview', 'offer', 'rejected', 'withdrawn'];
 
@@ -23,7 +26,7 @@ export function createApp(db) {
   if (process.env.TRUST_PROXY) app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
-    res.set({ 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'", 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+    res.set({ 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'", 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Opener-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', ...(process.env.SECURE_COOKIES ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}), 'Referrer-Policy': 'no-referrer' });
     next();
   });
   app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
@@ -37,7 +40,7 @@ export function createApp(db) {
   app.use('/api', express.json({ limit: '1mb' }));
 
   // ---------- Accounts ----------
-  const signLimit = rateLimiter(20, 15 * 60000); const readLimit = rateLimiter(60, 60 * 60000);
+  const signLimit = rateLimiter(20, 15 * 60000); const accountLimit = rateLimiter(10, 15 * 60000); const searchLimit = rateLimiter(20, 60 * 60000); const readLimit = rateLimiter(60, 60 * 60000);
   const cookie = (res, token, age) => res.cookie('jf', token, { httpOnly: true, sameSite: 'lax', secure: Boolean(process.env.SECURE_COOKIES), maxAge: age, path: '/' });
   const creds = (b) => { const email = String(b?.email || '').trim().toLowerCase(), password = String(b?.password || ''); need(/^\S+@\S+\.\S+$/.test(email) && email.length < 200, 400, 'Enter a full email address.'); need(password.length <= 200, 400, 'That password is too long.'); return { email, password }; };
 
@@ -49,12 +52,12 @@ export function createApp(db) {
     need(password.length >= 10, 400, 'Use a password of at least 10 characters.');
     const pass = await hashPassword(password);
     need(!db.prepare('SELECT 1 FROM users WHERE email = ?').get(email), 409, 'That email already has an account. Sign in instead.');
-    const { lastInsertRowid } = db.prepare('INSERT INTO users (email, pass, created) VALUES (?, ?, ?)').run(email, pass, now());
+    const { lastInsertRowid } = db.prepare('INSERT INTO users (id, email, pass, created) VALUES (?, ?, ?, ?)').run(newId(), email, pass, now());
     cookie(res, createSession(db, lastInsertRowid), 30 * 86400000); res.json({ ok: true });
   });
   app.post('/api/login', async (req, res) => {
     need(signLimit(req.ip), 429, 'Too many tries. Wait 15 minutes.');
-    const { email, password } = creds(req.body); const u = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    const { email, password } = creds(req.body); need(accountLimit(email), 429, 'Too many tries for this account. Wait 15 minutes.'); const u = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
     const ok = await checkPassword(password, u?.pass || decoyHash);
     need(u && ok, 401, 'That email and password do not match.');
     cookie(res, createSession(db, u.id), 30 * 86400000); res.json({ ok: true });
@@ -62,11 +65,26 @@ export function createApp(db) {
   app.post('/api/logout', (req, res) => { endSession(db, req.token); cookie(res, '', 0); res.json({ ok: true }); });
 
   app.use('/api', (req, res, next) => next(req.user ? undefined : new Problem(401, 'Sign in first.')));
+  const checkOwn = async (req) => {
+    need(accountLimit(`own-${req.user.id}`), 429, 'Too many tries. Wait 15 minutes.');
+    need(await checkPassword(String(req.body?.password || '').slice(0, 200), db.prepare('SELECT pass FROM users WHERE id = ?').get(req.user.id).pass), 403, 'That password is not right.');
+  };
+  app.post('/api/password', async (req, res) => {
+    await checkOwn(req); const next = String(req.body?.next || ''); need(next.length >= 10 && next.length <= 200, 400, 'Use a new password of at least 10 characters.');
+    db.prepare('UPDATE users SET pass = ? WHERE id = ?').run(await hashPassword(next), req.user.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(req.user.id); cookie(res, createSession(db, req.user.id), 30 * 86400000); res.json({ ok: true }); // other devices are signed out
+  });
+  app.get('/api/export', (req, res) => {
+    const people = db.prepare('SELECT id, data FROM profiles WHERE user_id = ?').all(req.user.id).map((r) => ({ profile: JSON.parse(r.data), applications: db.prepare('SELECT a.status, a.variants, a.chosen, a.approved_at, a.history, j.data FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.profile_id = ?').all(r.id).map((a) => ({ status: a.status, chosen: a.chosen, approvedAt: a.approved_at, history: JSON.parse(a.history), job: JSON.parse(a.data), resumes: JSON.parse(a.variants) })) }));
+    res.set('Content-Disposition', 'attachment; filename="job-finder-data.json"').json({ email: req.user.email, people });
+  });
   app.delete('/api/me', async (req, res) => {
-    const u = db.prepare('SELECT pass FROM users WHERE id = ?').get(req.user.id);
-    need(await checkPassword(String(req.body?.password || '').slice(0, 200), u.pass), 403, 'That password is not right.');
+    await checkOwn(req);
+    for (const { id } of db.prepare('SELECT id FROM profiles WHERE user_id = ?').all(req.user.id)) removeProfile(id);
+    for (const { id } of db.prepare('SELECT id FROM sources WHERE user_id = ?').all(req.user.id)) db.prepare('DELETE FROM jobs WHERE source = ?').run(`own-${id}`);
     db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id); cookie(res, '', 0); res.json({ ok: true });
   });
+  const removeProfile = (id) => { searches.delete(id); db.prepare('DELETE FROM profiles WHERE id = ?').run(id); db.prepare('DELETE FROM jobs WHERE source = ?').run(`added-${id}`); };
 
   // ---------- People ----------
   const getProfile = (req) => {
@@ -78,11 +96,11 @@ export function createApp(db) {
   app.post('/api/profiles', (req, res) => {
     need(db.prepare('SELECT COUNT(*) n FROM profiles WHERE user_id = ?').get(req.user.id).n < 20, 400, 'One account can hold 20 people.');
     const data = parseProfile(req.body?.name ? req.body : emptyProfile());
-    res.json({ id: Number(db.prepare('INSERT INTO profiles (user_id, data, updated) VALUES (?, ?, ?)').run(req.user.id, JSON.stringify(data), now()).lastInsertRowid) });
+    res.json({ id: Number(db.prepare('INSERT INTO profiles (id, user_id, data, updated) VALUES (?, ?, ?, ?)').run(newId(), req.user.id, JSON.stringify(data), now()).lastInsertRowid) });
   });
   app.get('/api/profiles/:pid', (req, res) => res.json(getProfile(req)));
   app.put('/api/profiles/:pid', (req, res) => { const { id } = getProfile(req); const data = parseProfile(req.body); db.prepare('UPDATE profiles SET data = ?, updated = ? WHERE id = ?').run(JSON.stringify(data), now(), id); res.json({ id, ...data }); });
-  app.delete('/api/profiles/:pid', (req, res) => { db.prepare('DELETE FROM profiles WHERE id = ?').run(getProfile(req).id); res.json({ ok: true }); });
+  app.delete('/api/profiles/:pid', (req, res) => { removeProfile(getProfile(req).id); res.json({ ok: true }); });
 
   const aiAllowed = (userId) => {
     const day = now().slice(0, 10); const n = db.prepare('SELECT n FROM ai_usage WHERE user_id = ? AND day = ?').get(userId, day)?.n || 0;
@@ -93,7 +111,7 @@ export function createApp(db) {
   app.post('/api/read-resume', express.raw({ type: 'application/octet-stream', limit: '8mb' }), async (req, res) => {
     need(readLimit(req.user.id), 429, 'Too many files this hour. Try again later.');
     let text;
-    try { text = Buffer.isBuffer(req.body) ? await fileToText(req.body) : String(req.body?.text || ''); } catch (e) { throw new Problem(400, /PDF|Word/.test(e.message) ? e.message : 'That file could not be read. Try a PDF or Word (.docx) file.'); }
+    try { text = Buffer.isBuffer(req.body) ? await fileToText(req.body) : String(req.body?.text || ''); } catch (e) { throw new Problem(400, /^(Use a|This) /.test(e.message) ? e.message : 'That file could not be read. Try a PDF or Word (.docx) file.'); }
     need(text.trim().length > 100, 400, 'There is too little text to read.'); need(text.length < 100000, 400, 'That file is too long to be a resume.');
     const draft = textToProfile(text); let note = '';
     if (aiReady() && aiAllowed(req.user.id)) {
@@ -114,7 +132,7 @@ export function createApp(db) {
     let found; try { found = await inspectCareersPage(url); } catch (e) { throw new Problem(400, `That page could not be read. ${publicReason(e)}`); }
     need(found, 422, 'No readable job list was found on that page. You can still add single jobs from it with "Add a job".');
     const sector = SECTORS.includes(req.body.sector) ? req.body.sector : 'Other';
-    db.prepare('INSERT INTO sources (user_id, data) VALUES (?, ?)').run(req.user.id, JSON.stringify({ name, sector, ...found.board }));
+    db.prepare('INSERT INTO sources (id, user_id, data) VALUES (?, ?, ?)').run(newId(), req.user.id, JSON.stringify({ name, sector, ...found.board }));
     res.json({ ok: true, board: boards[found.board.kind]?.label || 'its own page' });
   });
   app.delete('/api/sources/:id', (req, res) => { db.prepare('DELETE FROM sources WHERE id = ? AND user_id = ?').run(Number(req.params.id.replace('own-', '')), req.user.id); res.json({ ok: true }); });
@@ -123,6 +141,7 @@ export function createApp(db) {
     const p = getProfile(req); need(p.targetRoles.length, 400, 'Add at least one job title to look for.'); need(p.locations.length || p.remote, 400, 'Add a location, or turn on remote jobs.');
     if (searches.get(p.id)?.running) return res.json({ ok: true });
     need([...searches.values()].filter((s) => s.running).length < 5, 503, 'Several searches are running. Try again in a minute.');
+    need(searchLimit(req.user.id), 429, 'That is a lot of searches. Try again in an hour.');
     const state = { running: true, done: 0, total: 0, report: null }; searches.set(p.id, state);
     runSearch(db, p.id, p, customSources(req.user.id), (done, total) => Object.assign(state, { done, total }))
       .then((report) => { state.report = report; }).catch((e) => { console.error('Search failed:', e); state.error = 'The search stopped early.'; })
@@ -206,7 +225,8 @@ export function createApp(db) {
   });
 
   app.use('/api', (req, res, next) => next(new Problem(404, 'Not found.')));
-  app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
+  app.use((err, req, res, next) => {
+    if (/UNIQUE constraint failed: users.email/.test(err.message)) err = new Problem(409, 'That email already has an account. Sign in instead.'); // eslint-disable-line no-unused-vars
     const status = err.status || 500; if (status >= 500 && !(err instanceof Problem)) console.error(err);
     res.status(status).json({ error: err instanceof Problem ? err.message : status === 413 ? 'That file is too large.' : status < 500 ? 'That request could not be read.' : 'Something went wrong here. Try again.' });
   });

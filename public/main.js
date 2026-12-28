@@ -13,7 +13,7 @@ function drawBar(at) {
   const pick = h('select', { 'aria-label': 'Person', onchange: (e) => { if (e.target.value === 'new') return addPerson(); setPerson(Number(e.target.value)); go('home'); } },
     S.people.map((p) => h('option', { value: p.id, selected: p.id === S.pid }, p.name)), h('option', { value: 'new' }, 'Add a person'));
   bar.replaceChildren(h('span.brand', 'Job Finder'), h('nav', { 'aria-label': 'Main' }, [['home', 'Dashboard'], ['jobs', 'Jobs'], ['applications', 'Applications'], ['profile', 'Profile'], ['places', 'Where to search']].map(([k, t]) => h('a', { href: `#/${k}`, 'aria-current': at === k && 'page' }, t))),
-    h('div.row.right', pick, h('button.link', { onclick: act(async () => { await api('/logout', { method: 'POST' }); location.hash = ''; boot(); }) }, 'Sign out')));
+    h('div.row.right', pick, h('a', { href: '#/account' }, 'Account'), h('button.link', { onclick: act(async () => { await api('/logout', { method: 'POST' }); location.hash = ''; boot(); }) }, 'Sign out')));
 }
 const setPerson = (id) => { S.pid = id; localStorage.setItem('pid', id); };
 async function addPerson() { const { id } = await api('/profiles', { method: 'POST', body: {} }); S.people = await api('/profiles'); setPerson(id); go('profile'); }
@@ -167,13 +167,22 @@ async function placesView() {
     h('section.panel.stack', h('h2', 'Sites to open yourself'), h('p.soft', 'These open with the search filled in where the site allows it. Bring a job back here with "Add a job".'), h('div.row', outside.map((o) => h('a.btn', { href: o.url, target: '_blank', rel: 'noopener noreferrer' }, o.name))))));
 }
 
+// ---------- Account ----------
+function accountView() {
+  const old = h('input', { type: 'password', autocomplete: 'current-password', required: true }), next = h('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), del = h('input', { type: 'password', autocomplete: 'off', required: true });
+  show(h('div.stack', h('h1', 'Account'), h('p.soft', S.me.user.email),
+    h('form.panel.stack', { onsubmit: act(async () => { await api('/password', { method: 'POST', body: { password: old.value, next: next.value } }); old.value = next.value = ''; toast('Password changed. Other devices were signed out.'); }) }, h('h2', 'Change password'), h('div.grid2', field('Current password', old), field('New password', next, 'At least 10 characters')), h('div', h('button.main', 'Change password'))),
+    h('section.panel.stack', h('h2', 'Download your data'), h('p.soft', 'Every profile, application and resume version in one file.'), h('div', h('a.btn', { href: '/api/export', download: 'job-finder-data.json' }, 'Download'))),
+    h('form.panel.stack', { onsubmit: act(async () => { await api('/me', { method: 'DELETE', body: { password: del.value } }); localStorage.removeItem('pid'); location.hash = ''; boot(); }) }, h('h2', 'Delete this account'), h('p.soft', 'Removes everyone in it, with their resumes and applications. This cannot be undone.'), field('Password', del), h('div', h('button', 'Delete account')))));
+}
+
 // ---------- Start ----------
 let last = '';
 async function route() {
   if (!S.me?.user) return auth();
   if (S.leave && !S.leave()) { history.replaceState(null, '', last); return; }
   S.leave = null; clearTimeout(poll); last = location.hash; const [, at = 'home', id] = location.hash.split('/'); drawBar(at || 'home');
-  try { await ({ home: homeView, jobs: () => jobsView(id), applications: () => (id ? appView(id) : appsView()), profile: profileView, places: placesView }[at] || homeView)(); if (!id) scrollTo(0, 0); }
+  try { await ({ home: homeView, jobs: () => jobsView(id), applications: () => (id ? appView(id) : appsView()), profile: profileView, places: placesView, account: accountView }[at] || homeView)(); if (!id) scrollTo(0, 0); }
   catch (e) { if (e.status === 401) return boot(); show(h('div.panel.stack', h('p', e.message), h('div', h('a.btn', { href: '#/jobs' }, 'Go to jobs')))); }
 }
 async function boot() {

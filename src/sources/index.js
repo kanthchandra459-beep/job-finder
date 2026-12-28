@@ -17,7 +17,7 @@ const readBoard = (s, q) => (s.kind === 'page'
 export function saveJob(db, sourceId, job) {
   const id = jobId(sourceId, job.ref);
   db.prepare(`INSERT INTO jobs VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, fetched = excluded.fetched`)
-    .run(id, sourceId, JSON.stringify({ ...job, id }), Date.now());
+    .run(id, sourceId, JSON.stringify({ ...job, id, title: String(job.title).slice(0, 300), description: String(job.description || '').slice(0, 40000) }), Date.now());
   return id;
 }
 

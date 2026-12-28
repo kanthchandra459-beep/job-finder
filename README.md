@@ -27,6 +27,18 @@ Copy `.env.example` to `.env`.
 - `ANTHROPIC_API_KEY`: Claude reads resumes and rewords lines. Resume and posting text is then sent to Anthropic, and use is billed to the key's owner. The default model, Claude Opus 5.6, needs 30-day data retention. A rewrite that adds a number, skill or name the profile does not have is refused.
 - `USAJOBS_API_KEY` and `USAJOBS_EMAIL`: federal jobs. The key is free at https://developer.usajobs.gov.
 
+## Forgotten password
+
+On the computer that runs the app, open a terminal in its folder and run `npm run reset-password -- you@example.com`. It prints a new password.
+
+## Updating
+
+Close the app, replace everything except the `data` folder and `.env`, delete `node_modules`, and start it again.
+
+## Security
+
+Passwords are hashed with scrypt, sessions are HttpOnly cookies, accounts can't see each other, and careers pages can't point the app at a private network. Resume files are read in a separate thread with time and memory limits. The database in `data` is not encrypted, so protect the computer it is on.
+
 ## Hosting it for other people
 
 The `Dockerfile` runs it on any container host. Serve it over HTTPS, keep `/app/data` on a disk that lasts, and set `SIGNUP_CODE` if only invited people should join. Before opening it to the public, add password reset by email, backups and a privacy notice: it holds people's resumes.

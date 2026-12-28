@@ -1,42 +1,32 @@
 // Reads a resume file into a profile. The result is a first draft that the person checks.
-import mammoth from 'mammoth';
-import { extractTextItems, getDocumentProxy } from 'unpdf';
+import { Worker } from 'node:worker_threads';
 import { findSkills } from './skills.js';
 import { emptyProfile, Profile } from './profile.js';
-import { htmlToText } from './text.js';
+
+// The unpacked size a Word file declares, so one that would fill the memory is refused.
+function unpackedSize(buf) {
+  let total = 0;
+  for (let i = buf.indexOf('PK\x01\x02'); i >= 0 && i + 28 <= buf.length; i = buf.indexOf('PK\x01\x02', i + 4)) total += buf.readUInt32LE(i + 24);
+  return total;
+}
 
 export async function fileToText(buf) {
-  if (buf.subarray(0, 5).toString() === '%PDF-') return pdfText(buf);
-  if (buf.subarray(0, 2).toString() === 'PK') {
-    const { value } = await mammoth.convertToHtml({ buffer: buf });
-    return htmlToText(value);
-  }
+  const zip = buf.subarray(0, 2).toString() === 'PK';
+  if (zip && unpackedSize(buf) > 60_000_000) throw new Error('This Word file is too large to read.');
+  if (zip || buf.subarray(0, 5).toString() === '%PDF-') return inThread(buf);
   const text = buf.toString('utf8');
   if (text.includes('\u0000') || text.includes('\ufffd')) throw new Error('Use a PDF, Word (.docx) or plain text file.');
   return text;
 }
 
-async function pdfText(buf) {
-  const { items } = await extractTextItems(await getDocumentProxy(new Uint8Array(buf)));
-  const pages = items.map((page) => {
-    const rows = []; // text pieces that share a baseline are one line
-    for (const it of page) {
-      if (!it.str.trim()) continue;
-      const row = rows.find((r) => Math.abs(r.y - it.y) < 3);
-      if (row) row.items.push(it); else rows.push({ y: it.y, items: [it] });
-    }
-    return rows.sort((a, b) => b.y - a.y).map((r) => {
-      let out = '', end = null;
-      for (const it of r.items.sort((a, b) => a.x - b.x)) {
-        const gap = end === null ? 0 : it.x - end;
-        out += (gap > 14 ? '   ' : gap > 0.8 && !out.endsWith(' ') ? ' ' : '') + it.str; end = it.x + it.width;
-      }
-      return out.trim();
-    }).join('\n');
+function inThread(buf) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('./read-file.js', import.meta.url), { workerData: buf, resourceLimits: { maxOldGenerationSizeMb: 256 }, stdout: true, stderr: true });
+    const timer = setTimeout(() => { w.terminate(); reject(new Error('This file took too long to read. Save it as a new PDF or Word file and try again.')); }, 20000);
+    const end = (fn, x) => { clearTimeout(timer); w.terminate(); fn(x); };
+    w.on('message', (m) => (m.error ? end(reject, new Error(m.error)) : end(resolve, m.text)));
+    w.on('error', (e) => end(reject, e)); w.on('exit', () => end(reject, new Error('This file could not be read.')));
   });
-  const text = pages.join('\n');
-  if (text.replace(/\s/g, '').length < 100) throw new Error('This PDF has no readable text. It may be a scan. Try the Word version, or paste the text.');
-  return text;
 }
 
 const SECTIONS = [
@@ -56,7 +46,7 @@ const ROLE = /\b(engineer|manager|director|lead|analyst|developer|architect|nurs
 export function textToProfile(text) {
   const p = emptyProfile();
   const lines = text.replace(/[\u200b\ufeff]/g, '').replace(/\r/g, '').split('\n').map((l) => l.replace(/\t/g, '   ').trim()).filter(Boolean);
-  p.email = text.match(/[\w.+-]+@[\w-]+\.[\w.]+\w/)?.[0] || '';
+  p.email = text.match(/(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}/)?.[0] || '';
   p.phone = lines.slice(0, 12).join('\n').match(/(?:\+?\d{1,3}[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}/)?.[0] || '';
   p.links = [...new Set(text.match(/(?:https?:\/\/|www\.|linkedin\.com\/|github\.com\/)[^\s|,;)]+/gi) || [])].slice(0, 5);
   const blocks = { top: [] }; let at = 'top';
@@ -88,6 +78,10 @@ export function textToProfile(text) {
   if (p.location) p.locations = [p.location.replace(/ \d{5}$/, '')];
   const team = text.match(/\bteam of (?:about |over |around )?(\d{1,4})\b/i) || text.match(/\b(\d{1,4})\+? direct reports/i);
   if (team) p.teamSize = Number(team[1]);
+  // A messy file must still give a draft, so anything past the profile's limits is cut.
+  const cut = (list, len, n) => list.map((x) => x.slice(0, len).trim()).slice(0, n);
+  Object.assign(p, { headline: p.headline.slice(0, 240), email: p.email.slice(0, 200), location: p.location.slice(0, 120), links: cut(p.links, 290, 5), awards: cut(p.awards, 590, 40), certifications: cut(p.certifications, 290, 40), education: cut(p.education, 290, 20), targetRoles: cut(p.targetRoles, 110, 10), locations: cut(p.locations, 110, 10) });
+  p.jobs = p.jobs.slice(0, 30).map((j) => ({ ...j, title: j.title.slice(0, 190), company: j.company.slice(0, 190), location: j.location.slice(0, 140), bullets: cut(j.bullets, 1490, 40) }));
   return Profile.parse(p);
 }
 

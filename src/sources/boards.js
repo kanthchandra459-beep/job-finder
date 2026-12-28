@@ -12,7 +12,7 @@ const slug = (m) => (m && !RESERVED.has(m[1].toLowerCase()) ? { slug: m[1] } : n
 export const boards = {
   greenhouse: {
     label: 'Greenhouse',
-    match: (t) => slug(t.match(/greenhouse\.io\/embed\/job_(?:board|app)(?:\/js)?\?(?:[^"'\s]*?&(?:amp;)?)?for=([\w-]+)/i)
+    match: (t) => slug(t.match(/greenhouse\.io\/embed\/job_(?:board|app)(?:\/js)?\?(?:[^"'\s?]{0,300}?&(?:amp;)?)?for=([\w-]+)/i)
       || t.match(/boards-api\.greenhouse\.io\/v1\/boards\/([\w-]+)/i)
       || t.match(/(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io\/([\w-]+)/i)),
     url: (c) => `https://job-boards.greenhouse.io/${c.slug}`,

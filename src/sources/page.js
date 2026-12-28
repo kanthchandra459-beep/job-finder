@@ -1,7 +1,7 @@
 // Any other employer: find the job board behind a careers page, or read the job data that
 // sites publish for search engines (schema.org JobPosting).
 import { fetchPage, fetchJson } from '../net.js';
-import { htmlToText, decode } from '../text.js';
+import { htmlToText, decode, tagBlocks } from '../text.js';
 import { detectBoard, boards } from './boards.js';
 
 const list = (x) => [].concat(x ?? []);
@@ -15,8 +15,9 @@ export function readPostings(html, pageUrl) {
     if (typeIs(n, 'JobPosting')) return found.push(n);
     for (const k of ['@graph', 'itemListElement', 'item', 'mainEntity']) if (n[k]) walk(n[k]);
   };
-  for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
-    try { walk(JSON.parse(m[1].trim())); } catch { /* a site's broken block is skipped */ }
+  for (const b of tagBlocks(html, 'script')) {
+    if (!b.attrs.toLowerCase().includes('application/ld+json')) continue;
+    try { walk(JSON.parse(b.body.trim())); } catch { /* a site's broken block is skipped */ }
   }
   return found.filter((p) => typeof p.title === 'string').map((p) => {
     let url = pageUrl;
