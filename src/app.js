@@ -1,0 +1,212 @@
+import express from 'express';
+import { fileURLToPath } from 'node:url';
+import { hashPassword, checkPassword, decoyHash, createSession, readSession, endSession, rateLimiter } from './auth.js';
+import { Profile, emptyProfile } from './profile.js';
+import { fileToText, textToProfile } from './resume.js';
+import { aiReady, readResume, wordResume, AiError } from './ai.js';
+import { directory, SECTORS } from './sources/directory.js';
+import { boards } from './sources/boards.js';
+import { inspectCareersPage, readJobLink } from './sources/page.js';
+import { runSearch, saveJob, outsideLinks } from './sources/index.js';
+import { scoreJob } from './match.js';
+import { buildVariants, applyAiWording, fingerprint } from './tailor.js';
+import { resumePdf } from './pdf.js';
+
+class Problem extends Error { constructor(status, message) { super(message); this.status = status; } }
+const need = (ok, status, message) => { if (!ok) throw new Problem(status, message); };
+const now = () => new Date().toISOString();
+const AFTER_APPROVAL = ['applied', 'interview', 'offer', 'rejected', 'withdrawn'];
+
+export function createApp(db) {
+  const app = express(); const searches = new Map();
+  if (process.env.TRUST_PROXY) app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.set({ 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'", 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' });
+    next();
+  });
+  app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
+  app.use('/api', (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    // Browsers can't add this header from another site, so forged requests stop here.
+    if (req.method !== 'GET' && req.get('x-job-finder') !== '1') return next(new Problem(403, 'This request did not come from the app.'));
+    req.token = (req.headers.cookie || '').match(/(?:^|; )jf=([\w-]+)/)?.[1];
+    req.user = readSession(db, req.token); next();
+  });
+  app.use('/api', express.json({ limit: '1mb' }));
+
+  // ---------- Accounts ----------
+  const signLimit = rateLimiter(20, 15 * 60000); const readLimit = rateLimiter(60, 60 * 60000);
+  const cookie = (res, token, age) => res.cookie('jf', token, { httpOnly: true, sameSite: 'lax', secure: Boolean(process.env.SECURE_COOKIES), maxAge: age, path: '/' });
+  const creds = (b) => { const email = String(b?.email || '').trim().toLowerCase(), password = String(b?.password || ''); need(/^\S+@\S+\.\S+$/.test(email) && email.length < 200, 400, 'Enter a full email address.'); need(password.length <= 200, 400, 'That password is too long.'); return { email, password }; };
+
+  app.get('/api/me', (req, res) => res.json({ user: req.user ? { email: req.user.email } : null, ai: aiReady(), usajobs: boards.usajobs.ready(), needsCode: Boolean(process.env.SIGNUP_CODE), sectors: SECTORS }));
+  app.post('/api/signup', async (req, res) => {
+    need(signLimit(req.ip), 429, 'Too many tries. Wait 15 minutes.');
+    const { email, password } = creds(req.body);
+    need(!process.env.SIGNUP_CODE || req.body.code === process.env.SIGNUP_CODE, 403, 'That invite code is not right.');
+    need(password.length >= 10, 400, 'Use a password of at least 10 characters.');
+    const pass = await hashPassword(password);
+    need(!db.prepare('SELECT 1 FROM users WHERE email = ?').get(email), 409, 'That email already has an account. Sign in instead.');
+    const { lastInsertRowid } = db.prepare('INSERT INTO users (email, pass, created) VALUES (?, ?, ?)').run(email, pass, now());
+    cookie(res, createSession(db, lastInsertRowid), 30 * 86400000); res.json({ ok: true });
+  });
+  app.post('/api/login', async (req, res) => {
+    need(signLimit(req.ip), 429, 'Too many tries. Wait 15 minutes.');
+    const { email, password } = creds(req.body); const u = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    const ok = await checkPassword(password, u?.pass || decoyHash);
+    need(u && ok, 401, 'That email and password do not match.');
+    cookie(res, createSession(db, u.id), 30 * 86400000); res.json({ ok: true });
+  });
+  app.post('/api/logout', (req, res) => { endSession(db, req.token); cookie(res, '', 0); res.json({ ok: true }); });
+
+  app.use('/api', (req, res, next) => next(req.user ? undefined : new Problem(401, 'Sign in first.')));
+  app.delete('/api/me', async (req, res) => {
+    const u = db.prepare('SELECT pass FROM users WHERE id = ?').get(req.user.id);
+    need(await checkPassword(String(req.body?.password || '').slice(0, 200), u.pass), 403, 'That password is not right.');
+    db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id); cookie(res, '', 0); res.json({ ok: true });
+  });
+
+  // ---------- People ----------
+  const getProfile = (req) => {
+    const row = db.prepare('SELECT * FROM profiles WHERE id = ? AND user_id = ?').get(Number(req.params.pid), req.user.id);
+    need(row, 404, 'That person was not found.'); return { id: row.id, ...Profile.parse(JSON.parse(row.data)) };
+  };
+  const parseProfile = (body) => { const r = Profile.safeParse(body); need(r.success, 400, r.success ? '' : `Check this part of the profile: ${r.error.issues[0].path.join(' ')}.`); return r.data; };
+  app.get('/api/profiles', (req, res) => res.json(db.prepare('SELECT id, data FROM profiles WHERE user_id = ? ORDER BY id').all(req.user.id).map((r) => ({ id: r.id, name: JSON.parse(r.data).name || 'New person' }))));
+  app.post('/api/profiles', (req, res) => {
+    need(db.prepare('SELECT COUNT(*) n FROM profiles WHERE user_id = ?').get(req.user.id).n < 20, 400, 'One account can hold 20 people.');
+    const data = parseProfile(req.body?.name ? req.body : emptyProfile());
+    res.json({ id: Number(db.prepare('INSERT INTO profiles (user_id, data, updated) VALUES (?, ?, ?)').run(req.user.id, JSON.stringify(data), now()).lastInsertRowid) });
+  });
+  app.get('/api/profiles/:pid', (req, res) => res.json(getProfile(req)));
+  app.put('/api/profiles/:pid', (req, res) => { const { id } = getProfile(req); const data = parseProfile(req.body); db.prepare('UPDATE profiles SET data = ?, updated = ? WHERE id = ?').run(JSON.stringify(data), now(), id); res.json({ id, ...data }); });
+  app.delete('/api/profiles/:pid', (req, res) => { db.prepare('DELETE FROM profiles WHERE id = ?').run(getProfile(req).id); res.json({ ok: true }); });
+
+  const aiAllowed = (userId) => {
+    const day = now().slice(0, 10); const n = db.prepare('SELECT n FROM ai_usage WHERE user_id = ? AND day = ?').get(userId, day)?.n || 0;
+    if (n >= Number(process.env.AI_DAILY_LIMIT || 40)) return false;
+    db.prepare('INSERT INTO ai_usage VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET n = n + 1').run(userId, day); return true;
+  };
+
+  app.post('/api/read-resume', express.raw({ type: 'application/octet-stream', limit: '8mb' }), async (req, res) => {
+    need(readLimit(req.user.id), 429, 'Too many files this hour. Try again later.');
+    let text;
+    try { text = Buffer.isBuffer(req.body) ? await fileToText(req.body) : String(req.body?.text || ''); } catch (e) { throw new Problem(400, /PDF|Word/.test(e.message) ? e.message : 'That file could not be read. Try a PDF or Word (.docx) file.'); }
+    need(text.trim().length > 100, 400, 'There is too little text to read.'); need(text.length < 100000, 400, 'That file is too long to be a resume.');
+    const draft = textToProfile(text); let note = '';
+    if (aiReady() && aiAllowed(req.user.id)) {
+      try { return res.json({ profile: Profile.parse({ ...draft, ...await readResume(text) }), ai: true }); } catch (e) { note = e instanceof AiError ? e.message : 'The AI answer did not fit the profile.'; }
+    }
+    res.json({ profile: draft, ai: false, note });
+  });
+
+  // ---------- Where to search ----------
+  const customSources = (userId) => db.prepare('SELECT id, data FROM sources WHERE user_id = ?').all(userId).map((r) => ({ ...JSON.parse(r.data), id: `own-${r.id}`, own: true }));
+  app.get('/api/profiles/:pid/sources', (req, res) => {
+    const p = getProfile(req);
+    res.json({ sources: [...directory, ...customSources(req.user.id)].map((s) => ({ id: s.id, name: s.name, sector: s.sector, area: s.area, own: s.own, url: s.kind === 'page' ? s.page : boards[s.kind].url(s), needsKey: s.kind === 'usajobs' && !boards.usajobs.ready() })), outside: outsideLinks(p) });
+  });
+  app.post('/api/sources', async (req, res) => {
+    need(readLimit(req.user.id), 429, 'Too many pages this hour. Try again later.');
+    const name = String(req.body?.name || '').trim().slice(0, 100), url = String(req.body?.url || '').trim(); need(name && URL.canParse(url), 400, 'Enter the employer name and the full address of its careers page.');
+    let found; try { found = await inspectCareersPage(url); } catch (e) { throw new Problem(400, `That page could not be read. ${publicReason(e)}`); }
+    need(found, 422, 'No readable job list was found on that page. You can still add single jobs from it with "Add a job".');
+    const sector = SECTORS.includes(req.body.sector) ? req.body.sector : 'Other';
+    db.prepare('INSERT INTO sources (user_id, data) VALUES (?, ?)').run(req.user.id, JSON.stringify({ name, sector, ...found.board }));
+    res.json({ ok: true, board: boards[found.board.kind]?.label || 'its own page' });
+  });
+  app.delete('/api/sources/:id', (req, res) => { db.prepare('DELETE FROM sources WHERE id = ? AND user_id = ?').run(Number(req.params.id.replace('own-', '')), req.user.id); res.json({ ok: true }); });
+
+  app.post('/api/profiles/:pid/search', (req, res) => {
+    const p = getProfile(req); need(p.targetRoles.length, 400, 'Add at least one job title to look for.'); need(p.locations.length || p.remote, 400, 'Add a location, or turn on remote jobs.');
+    if (searches.get(p.id)?.running) return res.json({ ok: true });
+    need([...searches.values()].filter((s) => s.running).length < 5, 503, 'Several searches are running. Try again in a minute.');
+    const state = { running: true, done: 0, total: 0, report: null }; searches.set(p.id, state);
+    runSearch(db, p.id, p, customSources(req.user.id), (done, total) => Object.assign(state, { done, total }))
+      .then((report) => { state.report = report; }).catch((e) => { console.error('Search failed:', e); state.error = 'The search stopped early.'; })
+      .finally(() => { state.running = false; state.finished = now(); });
+    res.json({ ok: true });
+  });
+  app.get('/api/profiles/:pid/search', (req, res) => res.json(searches.get(getProfile(req).id) || { running: false }));
+
+  // ---------- Jobs ----------
+  const getJob = (p, jid) => { const r = db.prepare('SELECT j.data FROM jobs j JOIN matches m ON m.job_id = j.id WHERE m.profile_id = ? AND j.id = ?').get(p.id, jid); need(r, 404, 'That job was not found.'); return JSON.parse(r.data); };
+  app.get('/api/profiles/:pid/jobs', (req, res) => {
+    const p = getProfile(req);
+    const rows = db.prepare('SELECT j.data, a.status FROM matches m JOIN jobs j ON j.id = m.job_id LEFT JOIN applications a ON a.job_id = j.id AND a.profile_id = m.profile_id WHERE m.profile_id = ? AND m.hidden = 0 ORDER BY m.seen DESC LIMIT 600').all(p.id);
+    const order = { Good: 3, Fair: 2, Low: 1, Unknown: 0, 'Ruled out': -1 };
+    res.json(rows.map(({ data, status }) => { const j = JSON.parse(data); const s = scoreJob(j, p); return { id: j.id, title: j.title, employer: j.employer, sector: j.sector, location: j.location, remote: j.remote, posted: j.posted, pay: j.pay, fit: s.fit, outlook: s.outlook, status }; })
+      .sort((a, b) => order[b.outlook] - order[a.outlook] || (b.fit ?? -1) - (a.fit ?? -1)));
+  });
+  app.get('/api/profiles/:pid/jobs/:jid', (req, res) => { const p = getProfile(req); const job = getJob(p, req.params.jid); const a = db.prepare('SELECT id, status FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); res.json({ job, score: scoreJob(job, p), application: a || null }); });
+  app.post('/api/profiles/:pid/jobs/:jid/hide', (req, res) => { const p = getProfile(req); db.prepare('UPDATE matches SET hidden = 1 WHERE profile_id = ? AND job_id = ?').run(p.id, req.params.jid); res.json({ ok: true }); });
+  app.post('/api/profiles/:pid/jobs', async (req, res) => {
+    const p = getProfile(req); need(readLimit(req.user.id), 429, 'Too many pages this hour. Try again later.'); const b = req.body || {}; let job;
+    const url = String(b.url || '').trim(); need(!url || (URL.canParse(url) && new URL(url).protocol === 'https:'), 400, 'Use a job link that starts with https://');
+    if (b.text) { need(b.title && b.employer && String(b.text).length > 100, 400, 'Add the job title, the employer and the full description.'); job = { title: String(b.title).slice(0, 200), employer: String(b.employer).slice(0, 200), location: String(b.location || '').slice(0, 200), description: String(b.text).slice(0, 40000), url, applyUrl: url, ref: url || `${b.employer}|${b.title}|${String(b.text).slice(0, 200)}` }; }
+    else {
+      need(url, 400, 'Paste a job link.');
+      try { job = await readJobLink(url); } catch (e) { throw new Problem(422, `That link could not be read. ${publicReason(e)} Paste the description instead.`); }
+      need(job?.description, 422, 'The job details on that page are not readable from here. Paste the description instead.');
+    }
+    // Added jobs belong to this person alone, so nobody can change a posting that others see.
+    const id = saveJob(db, `added-${p.id}`, { ...job, employer: job.employer || new URL(url).hostname, sector: 'Added by you', source: 'added' });
+    db.prepare('INSERT INTO matches (profile_id, job_id, seen) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET hidden = 0, seen = excluded.seen').run(p.id, id, Date.now()); res.json({ id });
+  });
+
+  // ---------- Resumes and applications ----------
+  const getApp = (req) => {
+    const p = getProfile(req); const a = db.prepare('SELECT * FROM applications WHERE id = ? AND profile_id = ?').get(Number(req.params.aid), p.id); need(a, 404, 'That application was not found.');
+    return { p, a, job: getJob(p, a.job_id), variants: JSON.parse(a.variants) };
+  };
+  const stillApproved = ({ p, a, job, variants }) => Boolean(a.approved_hash) && fingerprint(p, variants.find((v) => v.key === a.chosen), job) === a.approved_hash;
+  const view = (x) => { const approved = stillApproved(x); return { id: x.a.id, status: x.a.status, chosen: x.a.chosen, approved, lapsed: Boolean(x.a.approved_hash) && !approved && x.a.status === 'approved', approvedAt: x.a.approved_at, history: JSON.parse(x.a.history), variants: x.variants, job: x.job }; };
+  const log = (a, what) => JSON.stringify([...JSON.parse(a.history), { at: now(), what }]);
+
+  app.post('/api/profiles/:pid/jobs/:jid/tailor', async (req, res) => {
+    const p = getProfile(req); const job = getJob(p, req.params.jid); need(p.name && p.jobs.length, 400, 'Add your name and at least one job to your profile first.');
+    const old = db.prepare('SELECT * FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id);
+    need(!old || !AFTER_APPROVAL.includes(old.status), 409, 'This application was already sent, so its resume is kept as it was.');
+    let variants = buildVariants(p, job), note = '';
+    if (req.body?.ai && aiReady()) {
+      if (!aiAllowed(req.user.id)) note = 'Today\'s AI limit is used up, so these use your own wording.';
+      else try { variants = applyAiWording(p, job, variants, await wordResume(p, job)); } catch (e) { if (!(e instanceof AiError)) throw e; note = `${e.message} These use your own wording.`; }
+    }
+    db.prepare(`INSERT INTO applications (profile_id, job_id, status, variants, history, updated) VALUES (?, ?, 'draft', ?, ?, ?)
+      ON CONFLICT (profile_id, job_id) DO UPDATE SET status = 'draft', variants = excluded.variants, chosen = NULL, approved_hash = NULL, approved_at = NULL, history = excluded.history, updated = excluded.updated`)
+      .run(p.id, job.id, JSON.stringify(variants), log(old || { history: '[]' }, old ? 'Resume made again' : 'Resume made'), now());
+    res.json({ id: db.prepare('SELECT id FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id).id, note });
+  });
+  app.get('/api/profiles/:pid/applications', (req, res) => {
+    const p = getProfile(req);
+    res.json(db.prepare('SELECT a.id, a.status, a.updated, j.data FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.profile_id = ? ORDER BY a.updated DESC').all(p.id).map((r) => { const j = JSON.parse(r.data); return { id: r.id, status: r.status, updated: r.updated, jobId: j.id, title: j.title, employer: j.employer, location: j.location }; }));
+  });
+  app.get('/api/profiles/:pid/applications/:aid', (req, res) => res.json(view(getApp(req))));
+  app.get('/api/profiles/:pid/applications/:aid/resume.pdf', async (req, res) => {
+    const { p, variants, job } = getApp(req); const v = variants.find((x) => x.key === req.query.v); need(v, 404, 'That version was not found.');
+    const file = `${p.name} Resume ${job.employer}`.normalize('NFKD').replace(/[^\w -]/g, '').trim().replace(/\s+/g, '_').slice(0, 90) || 'Resume';
+    res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `${req.query.download ? 'attachment' : 'inline'}; filename="${file}.pdf"` }); res.send(await resumePdf(p, v));
+  });
+  // The person's yes. Nothing in this app sends an application; this unlocks the employer's form.
+  app.post('/api/profiles/:pid/applications/:aid/approve', (req, res) => {
+    const x = getApp(req); const v = x.variants.find((y) => y.key === req.body?.variant);
+    need(req.body?.confirm === true && v, 400, 'Choose a resume and confirm.'); need(!AFTER_APPROVAL.includes(x.a.status), 409, 'This application was already sent.');
+    db.prepare("UPDATE applications SET status = 'approved', chosen = ?, approved_hash = ?, approved_at = ?, history = ?, updated = ? WHERE id = ?").run(v.key, fingerprint(x.p, v, x.job), now(), log(x.a, `You approved applying with "${v.name}"`), now(), x.a.id);
+    res.json(view(getApp(req)));
+  });
+  app.post('/api/profiles/:pid/applications/:aid/status', (req, res) => {
+    const x = getApp(req); const to = req.body?.status; need(AFTER_APPROVAL.includes(to), 400, 'That is not a status.');
+    need(AFTER_APPROVAL.includes(x.a.status) || stillApproved(x), 409, 'Approve this application first.');
+    db.prepare('UPDATE applications SET status = ?, history = ?, updated = ? WHERE id = ?').run(to, log(x.a, `Marked as ${to}`), now(), x.a.id); res.json(view(getApp(req)));
+  });
+
+  app.use('/api', (req, res, next) => next(new Problem(404, 'Not found.')));
+  app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
+    const status = err.status || 500; if (status >= 500 && !(err instanceof Problem)) console.error(err);
+    res.status(status).json({ error: err instanceof Problem ? err.message : status === 413 ? 'That file is too large.' : status < 500 ? 'That request could not be read.' : 'Something went wrong here. Try again.' });
+  });
+  return app;
+}
+
+const publicReason = (e) => (e.name === 'TimeoutError' || e.name === 'AbortError' ? 'It took too long to answer.' : e.code === 'ENOTFOUND' ? 'The address does not exist.' : /^(Use|That|The|Not found)/.test(e.message) ? e.message : 'The site did not answer.');

@@ -1,0 +1,79 @@
+// Outbound requests. Job board APIs have fixed hosts; careers pages are addresses that a
+// user typed, so those must never reach this machine or its private network.
+import { lookup as dnsLookup } from 'node:dns';
+import https from 'node:https';
+import { BlockList, isIP } from 'node:net';
+
+const blocked = new BlockList();
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) {
+  blocked.addSubnet(net, bits, 'ipv4');
+}
+// Only global unicast IPv6 (2000::/3) is public; 2002::/16 and 64:ff9b::/96 can wrap private IPv4 addresses.
+const publicV6 = new BlockList();
+publicV6.addSubnet('2000::', 3, 'ipv6');
+const wrappedV6 = new BlockList();
+wrappedV6.addSubnet('2002::', 16, 'ipv6');
+wrappedV6.addSubnet('2001::', 32, 'ipv6');
+
+export function isPublicAddress(ip) {
+  const v = isIP(ip);
+  if (v === 4) return !blocked.check(ip, 'ipv4');
+  return v === 6 && publicV6.check(ip, 'ipv6') && !wrappedV6.check(ip, 'ipv6');
+}
+
+// The connection uses the very address that was checked, so DNS can't change in between.
+function publicLookup(host, options, done) {
+  dnsLookup(host, { ...options, all: true }, (err, list) => {
+    if (err) return done(err);
+    if (!list.length || !list.every((a) => isPublicAddress(a.address))) return done(new Error('That address is not on the public internet.'));
+    if (options.all) return done(null, list);
+    done(null, list[0].address, list[0].family);
+  });
+}
+
+const HEADERS = { 'user-agent': 'Mozilla/5.0 (compatible; JobFinder/0.1)', 'accept-language': 'en-US,en;q=0.9' };
+const MAX_BYTES = 6_000_000;
+
+export async function fetchPage(address, hops = 4) {
+  const url = new URL(address);
+  if (url.protocol !== 'https:') throw new Error('Use a web address that starts with https://');
+  if (url.port && url.port !== '443') throw new Error('That web address uses a port that is not allowed.');
+  const bare = url.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(bare) && !isPublicAddress(bare)) throw new Error('That address is not on the public internet.');
+  const res = await new Promise((resolve, reject) => {
+    const req = https.get(url, { lookup: publicLookup, headers: { ...HEADERS, accept: 'text/html,application/xhtml+xml' }, signal: AbortSignal.timeout(20000) }, (r) => {
+      const chunks = []; let size = 0;
+      r.on('data', (c) => { size += c.length; if (size > MAX_BYTES) req.destroy(new Error('That page is too large to read.')); else chunks.push(c); });
+      r.on('end', () => resolve({ status: r.statusCode, location: r.headers.location, body: Buffer.concat(chunks).toString('utf8') }));
+      r.on('error', reject);
+    });
+    req.on('error', reject);
+  });
+  if (res.status >= 300 && res.status < 400 && res.location) {
+    if (!hops) throw new Error('That page redirects too many times.');
+    return fetchPage(new URL(res.location, url).href, hops - 1);
+  }
+  if (res.status >= 400) throw new Error(`The site answered with error ${res.status}.`);
+  return { url: url.href, html: res.body };
+}
+
+export async function fetchJson(url, { method = 'GET', body, headers = {} } = {}) {
+  const res = await fetch(url, {
+    method,
+    headers: { ...HEADERS, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+    body: body && JSON.stringify(body),
+    redirect: 'error',
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!res.ok) throw new Error(res.status === 404 ? 'Not found on this job board.' : `The job board answered with error ${res.status}.`);
+  return res.json();
+}
+
+export async function pool(items, size, fn) {
+  const out = new Array(items.length); let next = 0;
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); }
+  }));
+  return out;
+}

@@ -1,0 +1,37 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+export function openDb(dir = process.env.DATA_DIR || './data') {
+  if (dir !== ':memory:') mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(dir === ':memory:' ? dir : join(dir, 'job-finder.db'));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, pass TEXT NOT NULL, created TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS profiles (
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      data TEXT NOT NULL, updated TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sources (
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS jobs (
+      id TEXT PRIMARY KEY, source TEXT NOT NULL, data TEXT NOT NULL, fetched INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS matches (
+      profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      hidden INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL, PRIMARY KEY (profile_id, job_id));
+    CREATE TABLE IF NOT EXISTS applications (
+      id INTEGER PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, status TEXT NOT NULL, variants TEXT NOT NULL,
+      chosen TEXT, approved_hash TEXT, approved_at TEXT, history TEXT NOT NULL DEFAULT '[]', updated TEXT NOT NULL,
+      UNIQUE (profile_id, job_id));
+    CREATE TABLE IF NOT EXISTS ai_usage (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL, n INTEGER NOT NULL,
+      PRIMARY KEY (user_id, day));
+  `);
+  return db;
+}
