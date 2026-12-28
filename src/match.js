@@ -80,7 +80,7 @@ const month = (s, end) => {
   const n = s.match(/\b(0?[1-9]|1[0-2])\/(?:19|20)\d\d/)?.[1];
   return new Date(Number(y), m >= 0 ? m : n ? n - 1 : end ? 11 : 0, 1);
 };
-const spanYears = (jobs) => {
+export const spanYears = (jobs) => {
   const months = new Set();
   for (const j of jobs) {
     const a = month(j.start), b = month(j.end || (j.start ? 'present' : ''), true); if (!a || !b) continue;
@@ -111,7 +111,7 @@ const HEAD = [
 ];
 const isHeading = (l) => l.length < 75 && !/^•/.test(l) && !/[.;,]$/.test(l) && (l.endsWith(':') || l.split(' ').length <= 9);
 const BOILER = /\b(salary|base pay|pay range|compensation|equal opportunity|geographic locations?|accommodations?|e-verify|background check|401\(?k|without regard to|benefits|rsus?|equity grant)\b/i;
-const YEARS = /(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|–|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b/i;
+export const YEARS = /(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|–|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b/i;
 const LEAD = /\b(direct reports|people manage|supervis\w+|(?:manag|lead|led|build|mentor|coach)\w*\s+(?:\w+[\s,]+){0,5}(?:teams?|engineers|staff|people|employees|managers))\b/i;
 const DEGREE = /\b(bachelor|master|associate.?s? degree|b\.?s\.?c?\b|m\.?s\.?\b(?= in| degree)|college degree|degree in|ph\.?d|high school|ged)\b/i;
 
@@ -175,7 +175,7 @@ function rate(req, p, have, lines) {
   }
   if (!parts.length) return { ...req, match: 'check', note: 'Read this one yourself' };
   const avg = parts.reduce((a, b) => a + b, 0) / parts.length;
-  return { ...req, score: avg >= 0.95 ? 1 : avg <= 0.2 ? 0 : 0.5, match: avg >= 0.95 ? 'yes' : avg <= 0.2 ? 'no' : 'partly', note: notes.join('. '), evidence: evidence && { text: evidence.text.slice(0, 260), from: evidence.from } };
+  return { ...req, score: avg >= 0.95 ? 1 : avg <= 0.2 ? 0 : 0.5, match: avg >= 0.95 ? 'yes' : avg <= 0.2 ? 'no' : 'partly', note: notes.join('. '), evidence: evidence ? [{ text: evidence.text.slice(0, 260), from: evidence.from }] : [] };
 }
 
 // Eligibility terms, quoted from the posting so the person can judge them.
@@ -199,9 +199,10 @@ export function eligibility(job, p) {
   return out;
 }
 
-export function scoreJob(job, p) {
+// judged: requirements the AI compared by meaning (see judge.js). Without it, the built-in rules compare them.
+export function scoreJob(job, p, judged = null) {
   const have = profileSkills(p), lines = evidenceLines(p);
-  const reqs = readRequirements(job.description || '').map((r) => rate(r, p, have, lines));
+  const reqs = judged ? judged.requirements : readRequirements(job.description || '').map((r) => rate(r, p, have, lines));
   const weight = { req: 2, pref: 1, duty: 0.75 }; let got = 0, all = 0;
   for (const r of reqs) if (r.match !== 'check') { got += weight[r.kind] * r.score; all += weight[r.kind]; }
   const scored = reqs.filter((r) => r.match !== 'check');
@@ -215,8 +216,8 @@ export function scoreJob(job, p) {
     if (asked) reasons.push(`The resume shows ${strong} of the ${asked} listed requirements that can be compared.`);
     if (gaps.length) reasons.push(`${gaps.length} required ${gaps.length === 1 ? 'item is' : 'items are'} not shown.`);
     if (gaps.length >= 3 && level === 3) level = 2;
-    const rel = titleRelevance(job.title, p.targetRoles);
-    if (p.targetRoles.length && rel < 0.6) { level = Math.min(level, 2); reasons.push('The title points to a different kind of role than the ones chosen.'); }
+    if (judged?.role === 'different') { level = 1; reasons.push('The work is a different kind of role than the ones chosen.'); }
+    else if (!judged && p.targetRoles.length && titleRelevance(job.title, p.targetRoles) < 0.6) { level = Math.min(level, 2); reasons.push('The title points to a different kind of role than the ones chosen.'); }
     const age = job.posted ? (Date.now() - new Date(job.posted)) / 86400000 : 0;
     if (age > 45) { level = Math.max(1, level - 1); reasons.push(`Posted about ${Math.round(age)} days ago, so it may be well along or closed.`); }
     if (p.sponsorship === 'yes' && !terms.some((t) => t.code.startsWith('sponsor'))) reasons.push('Visa sponsorship is not mentioned. Ask before you apply.');
@@ -225,8 +226,10 @@ export function scoreJob(job, p) {
   } else reasons.push('The posting lists too few specific requirements to score.');
   if (job.closes && job.closes < new Date().toISOString().slice(0, 10)) reasons.unshift(`The closing date was ${job.closes}.`);
   if (blocker) reasons.unshift(`${blocker.label}, which conflicts with your profile.`);
+  // A skill the AI found under another name isn't missing.
+  const met = judged ? new Set(reqs.filter((r) => r.match === 'yes').flatMap((r) => findSkills(r.text))) : new Set();
   return {
-    fit, outlook: blocker ? 'Ruled out' : level === null ? 'Unknown' : ['', 'Low', 'Fair', 'Good'][level], reasons, requirements: reqs, terms, where,
-    skills: { wanted, shown: wanted.filter((s) => have.has(s)), missing: wanted.filter((s) => !have.has(s)) },
+    ai: Boolean(judged), fit, outlook: blocker ? 'Ruled out' : level === null ? 'Unknown' : ['', 'Low', 'Fair', 'Good'][level], reasons, requirements: reqs, terms, where,
+    skills: { wanted, shown: wanted.filter((s) => have.has(s) || met.has(s)), missing: wanted.filter((s) => !have.has(s) && !met.has(s)) },
   };
 }

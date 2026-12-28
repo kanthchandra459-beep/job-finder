@@ -12,7 +12,7 @@ const lines = (t) => t.split('\n').map((x) => x.trim()).filter(Boolean), commas 
 function drawBar(at) {
   const pick = h('select', { 'aria-label': 'Person', onchange: (e) => { if (e.target.value === 'new') return addPerson(); setPerson(Number(e.target.value)); go('home'); } },
     S.people.map((p) => h('option', { value: p.id, selected: p.id === S.pid }, p.name)), h('option', { value: 'new' }, 'Add a person'));
-  bar.replaceChildren(h('span.brand', 'Job Finder'), h('nav', { 'aria-label': 'Main' }, [['home', 'Dashboard'], ['jobs', 'Jobs'], ['applications', 'Applications'], ['profile', 'Profile'], ['places', 'Where to search']].map(([k, t]) => h('a', { href: `#/${k}`, 'aria-current': at === k && 'page' }, t))),
+  bar.replaceChildren(h('span.brand', 'Job Finder'), h('nav', { 'aria-label': 'Main' }, [['home', 'Dashboard'], ['jobs', 'Jobs'], ['applications', 'Applications'], ['profile', 'Profile'], ['places', 'Where to search'], ['ai', 'AI']].map(([k, t]) => h('a', { href: `#/${k}`, 'aria-current': at === k && 'page' }, t))),
     h('div.row.right', pick, h('a', { href: '#/account' }, 'Account'), h('button.link', { onclick: act(async () => { await api('/logout', { method: 'POST' }); location.hash = ''; boot(); }) }, 'Sign out')));
 }
 const setPerson = (id) => { S.pid = id; localStorage.setItem('pid', id); };
@@ -84,21 +84,27 @@ async function homeView() {
 }
 
 // ---------- Jobs ----------
-let poll;
+let poll, checkPoll;
 async function jobsView(jid) {
-  const [p, jobs, search] = await Promise.all([api(P()), api(P('/jobs')), api(P('/search'))]);
+  const [p, jobs, search, check] = await Promise.all([api(P()), api(P('/jobs')), api(P('/search')), api(P('/check'))]);
   if (!p.targetRoles.length) return show(h('div.panel.stack', h('h1', 'Set up this person first'), h('p', 'Add a resume, the job titles to look for and the locations.'), h('div', h('a.btn.main', { href: '#/profile' }, 'Open the profile'))));
-  const status = h('div'), list = h('div.list'), detail = h('div');
+  const status = h('div'), aiBox = h('div.stack'), list = h('div.list'), detail = h('div');
   const drawList = () => {
     const f = S.filter; const seen = jobs.filter((j) => (!f.q || `${j.title} ${j.employer} ${j.location}`.toLowerCase().includes(f.q.toLowerCase())) && (!f.sector || j.sector === f.sector) && (!f.outlook || f.outlook.split(' or ').includes(j.outlook)) && (!f.stage || Boolean(j.status) === (f.stage === 'Started')));
-    list.replaceChildren(...(seen.length ? seen.map((j) => h('a.item', { href: `#/jobs/${j.id}`, 'aria-current': j.id === jid && 'true' }, h('span.num', j.fit === null ? '–' : `${j.fit}%`), h('span', h('b', j.title), h('span.small.soft', [j.employer, j.location || (j.remote ? 'Remote' : '')].filter(Boolean).join(', ')), h('div.row', tag(j.outlook), j.status && h('span.small.soft', STATUS[j.status]))))) : [h('p.soft', { style: 'padding:16px' }, jobs.length ? 'No jobs match these filters.' : 'No jobs yet. Start a search, or add a job from its link.')]));
+    list.replaceChildren(...(seen.length ? seen.map((j) => h('a.item', { href: `#/jobs/${j.id}`, 'aria-current': j.id === jid && 'true' }, h('span.num', j.fit === null ? '–' : `${j.fit}%`), h('span', h('b', j.title), h('span.small.soft', [j.employer, j.location || (j.remote ? 'Remote' : '')].filter(Boolean).join(', ')), h('div.row', tag(j.outlook), j.ai && h('span.small.soft', 'AI checked'), j.status && h('span.small.soft', STATUS[j.status]))))) : [h('p.soft', { style: 'padding:16px' }, jobs.length ? 'No jobs match these filters.' : 'No jobs yet. Start a search, or add a job from its link.')]));
   };
+  const unchecked = jobs.filter((j) => !j.ai && j.outlook !== 'Ruled out').length;
+  const drawCheck = (c) => aiBox.replaceChildren(...(!S.me.ai ? (jobs.length ? [h('div.note.row.between', h('span', 'These scores compare keywords. AI can compare by meaning and show the proof.'), h('a', { href: '#/ai' }, 'Set up AI matching'))] : [])
+    : c.running ? [h('div.note.stack', h('div.row.between', h('span', `AI is checking job ${Math.min(c.done + 1, c.total)} of ${c.total}`), h('button.link', { onclick: act(async () => { await api(P('/check'), { method: 'DELETE' }); toast('Stopping after the jobs in progress'); }) }, 'Stop')), h('progress', { max: c.total, value: c.done, 'aria-label': 'AI check progress' }))]
+      : [c.total > 0 && h(`div.note${c.error ? '.warn' : ''}`, `AI checked ${c.checked} of ${c.total} jobs.${c.failed ? ` ${c.failed} did not work.` : ''}${c.error ? ` ${c.error}` : ''}`),
+        unchecked > 0 && h('div.row', h('span.soft', 'Check the most promising jobs by meaning:'), [10, 25].map((n) => h('button', { onclick: act(async () => { const { total } = await api(P('/check'), { method: 'POST', body: { count: n } }); if (total) { drawCheck({ running: true, done: 0, total }); watchCheck(); } }) }, `Check ${Math.min(n, unchecked)} jobs`)).slice(0, unchecked > 10 ? 2 : 1))].filter(Boolean)));
+  const watchCheck = () => { clearTimeout(checkPoll); checkPoll = setTimeout(async () => { try { const c = await api(P('/check')); if (!c.running) return jobsView(jid); drawCheck(c); watchCheck(); } catch (e) { toast(e.message); } }, 2000); };
   const drawStatus = (s) => status.replaceChildren(s.running ? h('div.note.stack', h('span', `Searching ${s.total ? `${s.done} of ${s.total}` : ''} employers and boards`), h('progress', { max: s.total || 1, value: s.done || 0, 'aria-label': 'Search progress' })) : s.error ? h('div.note.bad', s.error) : s.report ? report(s.report) : '');
   const watch = () => { clearTimeout(poll); poll = setTimeout(async () => { try { const s = await api(P('/search')); if (!s.running) return jobsView(jid); drawStatus(s); watch(); } catch (e) { toast(e.message); } }, 1200); };
   const opt = (k, label, all) => h('select', { 'aria-label': label, onchange: (e) => { S.filter[k] = e.target.value; drawList(); } }, h('option', { value: '' }, label), all.map((x) => h('option', { value: x, selected: S.filter[k] === x }, x === 'Unknown' ? 'Not scored' : x)));
-  show(h('div.stack', h('div.row.between', h('div', h('h1', `Jobs for ${p.name || 'this person'}`), h('p.soft', `${p.targetRoles.join(', ')} in ${[...p.locations, ...(p.remote ? ['US remote'] : [])].join(', ')}`)), h('div.row', h('button', { onclick: addJob }, 'Add a job'), h('button.main', { disabled: search.running, onclick: act(async () => { await api(P('/search'), { method: 'POST', body: {} }); drawStatus({ running: true }); watch(); }) }, 'Search now'))), status,
+  show(h('div.stack', h('div.row.between', h('div', h('h1', `Jobs for ${p.name || 'this person'}`), h('p.soft', `${p.targetRoles.join(', ')} in ${[...p.locations, ...(p.remote ? ['US remote'] : [])].join(', ')}`)), h('div.row', h('button', { onclick: addJob }, 'Add a job'), h('button.main', { disabled: search.running, onclick: act(async () => { await api(P('/search'), { method: 'POST', body: {} }); drawStatus({ running: true }); watch(); }) }, 'Search now'))), status, aiBox,
     h(`div.jobs${jid ? '.open' : ''}`, h('div.side.stack', h('input', { type: 'search', placeholder: 'Filter by title or employer', 'aria-label': 'Filter jobs', value: S.filter.q, oninput: (e) => { S.filter.q = e.target.value; drawList(); } }), h('div.grid2', { style: 'grid-template-columns:1fr 1fr' }, opt('sector', 'All sectors', [...S.me.sectors, 'Added by you']), opt('stage', 'Started or not', ['Not started', 'Started']), opt('outlook', 'Any outlook', ['Good or Fair', 'Good', 'Fair', 'Low', 'Unknown', 'Ruled out'])), list), detail)));
-  drawStatus(search); drawList(); if (search.running) watch();
+  drawStatus(search); drawCheck(check); drawList(); if (search.running) watch(); if (check.running) watchCheck();
   if (jid) await jobDetail(jid, detail, p); else detail.replaceChildren(h('div.panel.stack', h('h2', 'How to read the scores'), h('p', h('b', 'Fit '), 'is the share of the posting\'s requirements that the resume shows. Required items count most.'), h('p', h('b', 'Outlook '), 'is a rough guide to the chance of an interview. It weighs the fit, required gaps, age of the posting and any rule that shuts this person out. Nobody can promise an interview or an offer.')));
 }
 function report(rows) {
@@ -111,7 +117,7 @@ function addJob() {
   const d = dialog(h('div.stack', h('h2', 'Add a job'), h('p.soft', 'For a job you found anywhere else.'), field('Job link', url), h('div', h('button.main', { onclick: send(() => ({ url: url.value })) }, 'Read this link')), h('details', h('summary', 'Paste the description instead'), h('div.stack', field('Job title', title), field('Employer', emp), field('Location', loc), field('Full description', text), h('div', h('button.main', { onclick: send(() => ({ url: url.value, title: title.value, employer: emp.value, location: loc.value, text: text.value })) }, 'Add job')))), h('div', h('button', { onclick: () => d.close() }, 'Cancel'))));
 }
 async function jobDetail(jid, box, p) {
-  const { job, score: s, application: a } = await api(P(`/jobs/${jid}`)); const groups = [['req', 'Required'], ['pref', 'Preferred'], ['duty', 'The work']]; const word = { yes: 'Yes', partly: 'Partly', no: 'Not shown' }; const unclear = s.requirements.filter((r) => r.match === 'check');
+  const { job, score: s, application: a, outdated } = await api(P(`/jobs/${jid}`)); const groups = [['req', 'Required'], ['pref', 'Preferred'], ['duty', 'The work']]; const word = { yes: 'Yes', partly: 'Partly', no: 'Not shown' }; const unclear = s.requirements.filter((r) => r.match === 'check');
   const ai = h('input', { type: 'checkbox', checked: S.me.ai });
   const own = async (skill) => {
     const pick = h('select', p.jobs.map((j, i) => h('option', { value: i }, [j.title, j.company].filter(Boolean).join(', ')))), what = h('textarea');
@@ -120,12 +126,14 @@ async function jobDetail(jid, box, p) {
   box.replaceChildren(h('article.panel.stack', h('a.back', { href: '#/jobs' }, 'Back to all jobs'),
     h('div', h('h2', { style: 'font-size:22px' }, job.title), h('p', [job.employer, job.location, job.remote && !/remote/i.test(job.location) && 'Remote'].filter(Boolean).join(', ')), h('p.soft.small', [job.pay, job.type, job.posted && `Posted ${day(job.posted)}`, !job.posted && job.postedText, job.closes && `Closes ${day(job.closes)}`].filter(Boolean).join('. '))),
     h('div.score', h('div', h('div.big', s.fit === null ? '–' : `${s.fit}%`), h('div.small.soft', 'fit')), h('div.stack', { style: 'gap:4px' }, h('div.row', h('b', 'Interview outlook'), tag(s.outlook)), s.reasons.map((r) => h('p.small', r)))),
+    s.ai ? h('p.small.soft', 'AI compared every requirement by meaning. The proof under each one is copied from the profile. Read it yourself: AI can misjudge.')
+      : S.me.ai ? h('div.note.row.between', h('span', outdated ? 'The profile or the posting changed since the AI check, so this score uses keywords.' : 'This score compares keywords.'), h('button', { onclick: act(async () => { await api(P(`/jobs/${jid}/check`), { method: 'POST', body: {} }); jobsView(jid); }, 'Checking, up to a minute or two') }, 'Check by meaning with AI')) : null,
     s.terms.map((t) => h(`div.note${t.blocks ? '.bad' : ''}`, h('b', t.label), h('p.small', `"${t.quote}"`))),
     h('div.row', a ? h('a.btn.main', { href: `#/applications/${a.id}` }, 'Open the resume versions') : h('button.main', { onclick: act(async () => { const r = await api(P(`/jobs/${jid}/tailor`), { method: 'POST', body: { ai: ai.checked } }); if (r.note) toast(r.note); go(`applications/${r.id}`); }, S.me.ai ? 'Writing, this can take a minute or two' : 'Making the versions') }, 'Make resume versions'), link(job.url, 'See the original posting'), h('button.link', { onclick: act(async () => { await api(P(`/jobs/${jid}/hide`), { method: 'POST', body: {} }); go('jobs'); }) }, 'Hide this job')),
     !a && S.me.ai && h('label.c.small', ai, 'Let AI reword lines. Every rewrite is checked against the profile.'),
     s.skills.missing.length > 0 && h('div.stack', { style: 'gap:6px' }, h('h3', 'Asked for, but not in the resume'), h('p.small.soft', 'Choose one if it is true and was left out.'), h('div.chips', s.skills.missing.map((k) => h('button.small', { style: 'min-height:32px;padding:4px 10px', onclick: () => own(k) }, k)))),
-    groups.map(([k, name]) => { const rows = s.requirements.filter((r) => r.kind === k && r.match !== 'check'); return rows.length > 0 && h('section', h('h3', { style: 'padding:8px 0' }, name), rows.map((r) => h('div.req', h(`span.tag.${r.match}`, word[r.match]), h('div', h('p', r.text), r.note && h('p.small.soft', r.note), r.evidence && h('p.small.ev', `${r.evidence.from}: ${r.evidence.text}`))))); }),
-    unclear.length > 0 && h('details', h('summary', `${unclear.length} more to check yourself`), h('p.small.soft', 'These could not be compared automatically and are not in the score.'), h('ul', unclear.map((r) => h('li.small', r.text)))),
+    groups.map(([k, name]) => { const rows = s.requirements.filter((r) => r.kind === k && r.match !== 'check'); return rows.length > 0 && h('section', h('h3', { style: 'padding:8px 0' }, name), rows.map((r) => h('div.req', h(`span.tag.${r.match}`, word[r.match]), h('div', h('p', r.text), r.note && h('p.small.soft', r.note), r.evidence.map((e) => h('p.small.ev', `${e.from}: ${e.text}`)))))); }),
+    unclear.length > 0 && h('details', h('summary', `${unclear.length} more to check yourself`), h('p.small.soft', 'A resume can not answer these, so they are not in the score.'), h('ul', unclear.map((r) => h('li.small', r.text)))),
     h('details', h('summary', 'Full description'), h('p.desc', job.description))));
   if (matchMedia('(max-width:860px)').matches) scrollTo(0, 0);
 }
@@ -167,6 +175,22 @@ async function placesView() {
     h('section.panel.stack', h('h2', 'Sites to open yourself'), h('p.soft', 'These sites have no job feed, or check that a visitor is a person, so the app does not search them. They open with your search filled in where possible. Bring a job back here with "Add a job".'), h('div.row', outside.map((o) => h('a.btn', { href: o.url, target: '_blank', rel: 'noopener noreferrer' }, o.name))))));
 }
 
+// ---------- AI ----------
+async function aiView() {
+  const a = await api('/ai'); const usd = (n) => `$${n.toFixed(2)}`;
+  const key = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: a.own ? `Saved, ends in ${a.ending}` : 'sk-ant-', required: !a.own }), monthly = h('input', { type: 'number', min: 1, max: 1000, step: 1, value: a.monthly, required: true });
+  const auto = h('select', [[10, 'The 10 most promising new jobs'], [25, 'The 25 most promising new jobs'], [0, 'None. I will choose jobs myself.']].map(([v, t]) => h('option', { value: v, selected: v === a.auto }, t)));
+  const steps = h('ol', h('li', link('https://platform.claude.com/', 'Sign in to the Claude Console'), ' or create an account. It is separate from a Claude chat subscription.'), h('li', link('https://platform.claude.com/spending/billing', 'Buy credit on the Billing page'), '. The smallest purchase is $5.'), h('li', link('https://platform.claude.com/keys/api-keys', 'Create a key on the API keys page'), '. For Scope, pick a workspace, not Organization.'), h('li', 'Copy the key, paste it below and save. Do not send it to anyone.'));
+  show(h('div.stack', h('h1', 'AI matching'), h('p', 'Claude reads each posting, judges every requirement by meaning, and points to the line in the profile that proves it. It also rewords resume lines and reads resume files.'),
+    a.on && h('div.note.row.between', h('b', a.own ? 'AI matching is on' : 'AI matching is on, with the key in this app\'s settings file'), h('span', `About ${usd(a.spent)} used this month${a.own ? ` of ${usd(a.monthly)}` : ''}`)),
+    a.own ? h('details.panel', h('summary', 'How to get a new key'), steps) : h('section.panel.stack', h('h2', 'Get a key'), steps),
+    h('form.panel.stack', { onsubmit: act(async () => { await api('/ai', { method: 'PUT', body: { key: key.value, monthly: Number(monthly.value), auto: Number(auto.value) } }); key.value = ''; S.me = await api('/me'); toast('Saved. AI matching is on.'); aiView(); }, 'Checking the key') }, h('h2', a.own ? 'Settings' : 'Add the key'),
+      field('Claude API key', key, a.own ? 'Leave empty to keep the saved key.' : 'It is checked with Claude for free, then kept on the computer that runs Job Finder.'), h('div.grid2', field('Monthly limit in US dollars', monthly, 'AI stops when its estimated cost reaches this. Jobs already in progress can go slightly over.'), field('After each search, check', auto, 'Uses credit each time')),
+      h('p.small.soft', 'Expect roughly 5 to 15 cents for each job. The exact cost depends on the length of the posting and the resume, and your Claude Console shows the real charge.'),
+      h('div.row', h('button.main', 'Save'), a.own && h('button', { type: 'button', onclick: act(async () => { await api('/ai', { method: 'DELETE' }); S.me = await api('/me'); toast('Key removed'); aiView(); }) }, 'Remove the key'))),
+    h('section.panel.stack', h('h2', 'What is shared'), h('p', 'To match jobs and reword lines, the posting, job titles wanted, work history, skills, awards and education go to Anthropic, which runs Claude. Name, email and phone are left out unless they appear inside those parts. Reading a resume file sends the whole file\'s text.'), h('p', 'The key is stored in the app\'s data folder without encryption. Anyone who can use this computer account could read it.'))));
+}
+
 // ---------- Account ----------
 function accountView() {
   const old = h('input', { type: 'password', autocomplete: 'current-password', required: true }), next = h('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), del = h('input', { type: 'password', autocomplete: 'off', required: true });
@@ -181,8 +205,8 @@ let last = '';
 async function route() {
   if (!S.me?.user) return auth();
   if (S.leave && !S.leave()) { history.replaceState(null, '', last); return; }
-  S.leave = null; clearTimeout(poll); last = location.hash; const [, at = 'home', id] = location.hash.split('/'); drawBar(at || 'home');
-  try { await ({ home: homeView, jobs: () => jobsView(id), applications: () => (id ? appView(id) : appsView()), profile: profileView, places: placesView, account: accountView }[at] || homeView)(); if (!id) scrollTo(0, 0); }
+  S.leave = null; clearTimeout(poll); clearTimeout(checkPoll); last = location.hash; const [, at = 'home', id] = location.hash.split('/'); drawBar(at || 'home');
+  try { await ({ home: homeView, jobs: () => jobsView(id), applications: () => (id ? appView(id) : appsView()), profile: profileView, places: placesView, ai: aiView, account: accountView }[at] || homeView)(); if (!id) scrollTo(0, 0); }
   catch (e) { if (e.status === 401) return boot(); show(h('div.panel.stack', h('p', e.message), h('div', h('a.btn', { href: '#/jobs' }, 'Go to jobs')))); }
 }
 async function boot() {

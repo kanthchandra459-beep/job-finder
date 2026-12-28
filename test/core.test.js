@@ -25,7 +25,7 @@ test('reads a resume into a profile', () => {
 
 test('scores each requirement with evidence', () => {
   const s = scoreJob(job, person());
-  assert.equal(row(s, /7\+ years/).match, 'yes'); assert.equal(row(s, /Strong Terraform/).match, 'yes'); assert.match(row(s, /Strong Terraform/).evidence.text, /Terraform|Kubernetes/);
+  assert.equal(row(s, /7\+ years/).match, 'yes'); assert.equal(row(s, /Strong Terraform/).match, 'yes'); assert.match(row(s, /Strong Terraform/).evidence[0].text, /Terraform|Kubernetes/);
   assert.equal(row(s, /Bachelor/).match, 'yes'); assert.equal(row(s, /Snowflake/).match, 'no'); assert.equal(row(s, /Python/).kind, 'pref');
   assert.equal(row(s, /mugs/), undefined, 'benefits are not requirements'); assert.ok(s.fit > 60 && s.fit < 100); assert.deepEqual(s.skills.missing, ['AWS', 'Snowflake']);
 });

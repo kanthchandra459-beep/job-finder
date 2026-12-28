@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, decoyHash, createSession, readSession, endSession, rateLimiter } from './auth.js';
 import { Profile, emptyProfile } from './profile.js';
 import { fileToText, textToProfile } from './resume.js';
-import { aiReady, readResume, wordResume, AiError } from './ai.js';
+import { checkKey, readResume, wordResume, AiError } from './ai.js';
+import { judge, current } from './judge.js';
+import { pool } from './net.js';
 import { directory, SECTORS } from './sources/directory.js';
 import { boards } from './sources/boards.js';
 import { inspectCareersPage, readJobLink } from './sources/page.js';
@@ -22,7 +24,7 @@ const now = () => new Date().toISOString();
 const AFTER_APPROVAL = ['applied', 'interview', 'offer', 'rejected', 'withdrawn'];
 
 export function createApp(db) {
-  const app = express(); const searches = new Map();
+  const app = express(); const searches = new Map(), checks = new Map();
   if (process.env.TRUST_PROXY) app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -44,7 +46,7 @@ export function createApp(db) {
   const cookie = (res, token, age) => res.cookie('jf', token, { httpOnly: true, sameSite: 'lax', secure: Boolean(process.env.SECURE_COOKIES), maxAge: age, path: '/' });
   const creds = (b) => { const email = String(b?.email || '').trim().toLowerCase(), password = String(b?.password || ''); need(/^\S+@\S+\.\S+$/.test(email) && email.length < 200, 400, 'Enter a full email address.'); need(password.length <= 200, 400, 'That password is too long.'); return { email, password }; };
 
-  app.get('/api/me', (req, res) => res.json({ user: req.user ? { email: req.user.email } : null, ai: aiReady(), usajobs: boards.usajobs.ready(), needsCode: Boolean(process.env.SIGNUP_CODE), sectors: SECTORS }));
+  app.get('/api/me', (req, res) => res.json({ user: req.user ? { email: req.user.email } : null, ai: Boolean(req.user && aiFor(req.user.id)), usajobs: boards.usajobs.ready(), needsCode: Boolean(process.env.SIGNUP_CODE), sectors: SECTORS }));
   app.post('/api/signup', async (req, res) => {
     need(signLimit(req.ip), 429, 'Too many tries. Wait 15 minutes.');
     const { email, password } = creds(req.body);
@@ -84,7 +86,7 @@ export function createApp(db) {
     for (const { id } of db.prepare('SELECT id FROM sources WHERE user_id = ?').all(req.user.id)) db.prepare('DELETE FROM jobs WHERE source = ?').run(`own-${id}`);
     db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id); cookie(res, '', 0); res.json({ ok: true });
   });
-  const removeProfile = (id) => { searches.delete(id); db.prepare('DELETE FROM profiles WHERE id = ?').run(id); db.prepare('DELETE FROM jobs WHERE source = ?').run(`added-${id}`); };
+  const removeProfile = (id) => { searches.delete(id); if (checks.has(id)) checks.get(id).stop = true; checks.delete(id); db.prepare('DELETE FROM profiles WHERE id = ?').run(id); db.prepare('DELETE FROM jobs WHERE source = ?').run(`added-${id}`); };
 
   // ---------- People ----------
   const getProfile = (req) => {
@@ -102,11 +104,56 @@ export function createApp(db) {
   app.put('/api/profiles/:pid', (req, res) => { const { id } = getProfile(req); const data = parseProfile(req.body); db.prepare('UPDATE profiles SET data = ?, updated = ? WHERE id = ?').run(JSON.stringify(data), now(), id); res.json({ id, ...data }); });
   app.delete('/api/profiles/:pid', (req, res) => { removeProfile(getProfile(req).id); res.json({ ok: true }); });
 
+  // ---------- AI ----------
+  // An account's own key pays for its own use, up to its monthly limit. A key in the settings file is shared, with a daily limit.
+  const aiSettings = (userId) => db.prepare('SELECT * FROM ai_settings WHERE user_id = ?').get(userId);
+  const month = () => now().slice(0, 7);
+  const spentBy = (userId) => db.prepare('SELECT usd FROM ai_spend WHERE user_id = ? AND month = ?').get(userId, month())?.usd || 0;
+  function aiFor(userId) {
+    const own = aiSettings(userId); const key = own?.key || process.env.ANTHROPIC_API_KEY; if (!key) return null;
+    return { key, auto: own?.auto || 0, monthly: own?.monthly, spent: (usd) => db.prepare('INSERT INTO ai_spend SELECT id, ?, ? FROM users WHERE id = ? ON CONFLICT DO UPDATE SET usd = usd + excluded.usd').run(month(), usd, userId) };
+  }
+  const LIMIT = 'The AI spending limit is reached';
   const aiAllowed = (userId) => {
+    const own = aiSettings(userId); if (own) return spentBy(userId) < own.monthly;
     const day = now().slice(0, 10); const n = db.prepare('SELECT n FROM ai_usage WHERE user_id = ? AND day = ?').get(userId, day)?.n || 0;
     if (n >= Number(process.env.AI_DAILY_LIMIT || 40)) return false;
     db.prepare('INSERT INTO ai_usage VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET n = n + 1').run(userId, day); return true;
   };
+
+  const aiView = (userId) => { const own = aiSettings(userId); return { on: Boolean(aiFor(userId)), own: Boolean(own), ending: own?.key.slice(-4), monthly: own?.monthly ?? 5, auto: own?.auto ?? 10, spent: spentBy(userId) }; };
+  app.get('/api/ai', (req, res) => res.json(aiView(req.user.id)));
+  app.put('/api/ai', async (req, res) => {
+    need(readLimit(req.user.id), 429, 'Too many tries this hour. Try again later.');
+    const key = String(req.body?.key || '').trim(), monthly = Number(req.body?.monthly), auto = Number(req.body?.auto); const old = aiSettings(req.user.id);
+    need(key || old, 400, 'Paste the API key.'); need(monthly >= 1 && monthly <= 1000, 400, 'Set a monthly limit from $1 to $1,000.'); need([0, 10, 25].includes(auto), 400, 'Choose how many jobs to check after a search.');
+    if (key) {
+      need(/^sk-ant-[\w-]{20,300}$/.test(key) && !key.startsWith('sk-ant-admin'), 400, 'That does not look like a Claude API key. It starts with sk-ant-');
+      try { await checkKey(key); } catch (e) { throw new Problem(400, e.message); }
+    }
+    db.prepare('INSERT INTO ai_settings SELECT id, ?, ?, ? FROM users WHERE id = ? ON CONFLICT DO UPDATE SET key = excluded.key, monthly = excluded.monthly, auto = excluded.auto').run(key || old.key, monthly, auto, req.user.id);
+    res.json(aiView(req.user.id));
+  });
+  app.delete('/api/ai', (req, res) => { db.prepare('DELETE FROM ai_settings WHERE user_id = ?').run(req.user.id); res.json(aiView(req.user.id)); });
+
+  // Checks jobs one after another in the background. The first runs alone so the rest can reuse its saved profile.
+  function startCheck(userId, p, jobs) {
+    if (checks.get(p.id)?.running) return;
+    const state = { running: true, done: 0, total: jobs.length, checked: 0, failed: 0 }; checks.set(p.id, state);
+    const one = async (job) => {
+      if (state.stop || state.error) return;
+      const ai = aiFor(userId); if (!ai || !aiAllowed(userId)) { state.error = ai ? `${LIMIT}.` : 'The API key was removed.'; return; }
+      try { await judge(db, ai, p, job); state.checked++; } catch (e) {
+        if (!(e instanceof AiError)) throw e;
+        state.failed++; if (e.fatal) state.error = e.message;
+      }
+      state.done++;
+    };
+    one(jobs[0]).then(() => pool(jobs.slice(1), 3, one)).catch((e) => { console.error('AI check failed:', e); state.error = 'The AI check stopped early.'; }).finally(() => { state.running = false; });
+  }
+  // The most promising jobs that have no current answer. The title counts most, because the rules can miss skills in the text.
+  const toCheck = (p, n) => scoredJobs(p).filter((j) => !j.ai && j.outlook !== 'Ruled out' && !AFTER_APPROVAL.includes(j.status))
+    .sort((a, b) => (0.6 * b.rel + 0.004 * (b.fit ?? 40)) - (0.6 * a.rel + 0.004 * (a.fit ?? 40))).slice(0, n).map((j) => getJob(p, j.id));
 
   app.post('/api/read-resume', express.raw({ type: 'application/octet-stream', limit: '8mb' }), async (req, res) => {
     need(readLimit(req.user.id), 429, 'Too many files this hour. Try again later.');
@@ -114,8 +161,9 @@ export function createApp(db) {
     try { text = Buffer.isBuffer(req.body) ? await fileToText(req.body) : String(req.body?.text || ''); } catch (e) { throw new Problem(400, /^(Use a|This) /.test(e.message) ? e.message : 'That file could not be read. Try a PDF or Word (.docx) file.'); }
     need(text.trim().length > 100, 400, 'There is too little text to read.'); need(text.length < 100000, 400, 'That file is too long to be a resume.');
     const draft = textToProfile(text); let note = '';
-    if (aiReady() && aiAllowed(req.user.id)) {
-      try { return res.json({ profile: Profile.parse({ ...draft, ...await readResume(text) }), ai: true }); } catch (e) { note = e instanceof AiError ? e.message : 'The AI answer did not fit the profile.'; }
+    const ai = aiFor(req.user.id);
+    if (ai && aiAllowed(req.user.id)) {
+      try { return res.json({ profile: Profile.parse({ ...draft, ...await readResume(ai, text) }), ai: true }); } catch (e) { note = e instanceof AiError ? e.message : 'The AI answer did not fit the profile.'; }
     }
     res.json({ profile: draft, ai: false, note });
   });
@@ -142,9 +190,9 @@ export function createApp(db) {
     if (searches.get(p.id)?.running) return res.json({ ok: true });
     need([...searches.values()].filter((s) => s.running).length < 5, 503, 'Several searches are running. Try again in a minute.');
     need(searchLimit(req.user.id), 429, 'That is a lot of searches. Try again in an hour.');
-    const state = { running: true, done: 0, total: 0, report: null }; searches.set(p.id, state);
+    const userId = req.user.id; const state = { running: true, done: 0, total: 0, report: null }; searches.set(p.id, state);
     runSearch(db, p.id, p, customSources(req.user.id), (done, total) => Object.assign(state, { done, total }))
-      .then((report) => { state.report = report; }).catch((e) => { console.error('Search failed:', e); state.error = 'The search stopped early.'; })
+      .then((report) => { state.report = report; const ai = aiFor(userId); if (ai?.auto) { const jobs = toCheck(p, ai.auto); if (jobs.length) startCheck(userId, p, jobs); } }).catch((e) => { console.error('Search failed:', e); state.error = 'The search stopped early.'; })
       .finally(() => { state.running = false; state.finished = now(); });
     res.json({ ok: true });
   });
@@ -153,9 +201,9 @@ export function createApp(db) {
   // ---------- Jobs ----------
   const getJob = (p, jid) => { const r = db.prepare('SELECT j.data FROM jobs j JOIN matches m ON m.job_id = j.id WHERE m.profile_id = ? AND j.id = ?').get(p.id, jid); need(r, 404, 'That job was not found.'); return JSON.parse(r.data); };
   const scoredJobs = (p) => {
-    const rows = db.prepare('SELECT j.data, a.status FROM matches m JOIN jobs j ON j.id = m.job_id LEFT JOIN applications a ON a.job_id = j.id AND a.profile_id = m.profile_id WHERE m.profile_id = ? AND m.hidden = 0 ORDER BY m.seen DESC LIMIT 600').all(p.id);
+    const rows = db.prepare('SELECT j.data, a.status, g.hash, g.data judged FROM matches m JOIN jobs j ON j.id = m.job_id LEFT JOIN judgements g ON g.job_id = j.id AND g.profile_id = m.profile_id LEFT JOIN applications a ON a.job_id = j.id AND a.profile_id = m.profile_id WHERE m.profile_id = ? AND m.hidden = 0 ORDER BY m.seen DESC LIMIT 600').all(p.id);
     const order = { Good: 3, Fair: 2, Low: 1, Unknown: 0, 'Ruled out': -1 };
-    return rows.map(({ data, status }) => { const j = JSON.parse(data); const s = scoreJob(j, p); return { id: j.id, title: j.title, employer: j.employer, sector: j.sector, rel: titleRelevance(j.title, p.targetRoles), location: j.location, remote: j.remote, posted: j.posted, pay: j.pay, fit: s.fit, outlook: s.outlook, missing: s.skills.missing, status }; })
+    return rows.map(({ data, status, ...g }) => { const j = JSON.parse(data); const s = scoreJob(j, p, current(g, p, j)); return { id: j.id, ai: s.ai, title: j.title, employer: j.employer, sector: j.sector, rel: titleRelevance(j.title, p.targetRoles), location: j.location, remote: j.remote, posted: j.posted, pay: j.pay, fit: s.fit, outlook: s.outlook, missing: s.skills.missing, status }; })
       .sort((a, b) => order[b.outlook] - order[a.outlook] || (b.fit ?? -1) * (0.5 + b.rel / 2) - (a.fit ?? -1) * (0.5 + a.rel / 2));
   };
   const listApps = (p) => db.prepare('SELECT a.id, a.status, a.updated, j.data FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.profile_id = ? ORDER BY a.updated DESC').all(p.id).map((r) => { const j = JSON.parse(r.data); return { id: r.id, status: r.status, updated: r.updated, jobId: j.id, title: j.title, employer: j.employer, location: j.location }; });
@@ -165,7 +213,19 @@ export function createApp(db) {
     const finished = searches.get(p.id)?.finished; const at = Math.max(last || 0, finished ? Date.parse(finished) : 0);
     res.json(buildDashboard(p, scoredJobs(p), listApps(p), at ? new Date(at).toISOString() : null));
   });
-  app.get('/api/profiles/:pid/jobs/:jid', (req, res) => { const p = getProfile(req); const job = getJob(p, req.params.jid); const a = db.prepare('SELECT id, status FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); res.json({ job, score: scoreJob(job, p), application: a || null }); });
+  app.get('/api/profiles/:pid/jobs/:jid', (req, res) => { const p = getProfile(req); const job = getJob(p, req.params.jid); const a = db.prepare('SELECT id, status FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); const g = db.prepare('SELECT hash, data judged FROM judgements WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); const judged = current(g, p, job); res.json({ job, score: scoreJob(job, p, judged), outdated: Boolean(g) && !judged, application: a || null }); });
+  const readyForAi = (req, p) => { need(aiFor(req.user.id), 400, 'Add a Claude API key on the AI page first.'); need(p.jobs.length || p.skills.length, 400, 'Add a resume to the profile first.'); };
+  app.post('/api/profiles/:pid/jobs/:jid/check', async (req, res) => {
+    const p = getProfile(req); const job = getJob(p, req.params.jid); readyForAi(req, p); need(aiAllowed(req.user.id), 429, `${LIMIT}. You can change it on the AI page.`);
+    try { await judge(db, aiFor(req.user.id), p, job); } catch (e) { if (e instanceof AiError) throw new Problem(502, e.message); throw e; }
+    res.json({ ok: true });
+  });
+  app.post('/api/profiles/:pid/check', (req, res) => {
+    const p = getProfile(req); readyForAi(req, p); need([10, 25].includes(req.body?.count), 400, 'Choose 10 or 25 jobs.');
+    const jobs = checks.get(p.id)?.running ? [] : toCheck(p, req.body.count); if (jobs.length) startCheck(req.user.id, p, jobs); res.json({ total: jobs.length });
+  });
+  app.get('/api/profiles/:pid/check', (req, res) => res.json(checks.get(getProfile(req).id) || { running: false }));
+  app.delete('/api/profiles/:pid/check', (req, res) => { const c = checks.get(getProfile(req).id); if (c) c.stop = true; res.json({ ok: true }); });
   app.post('/api/profiles/:pid/jobs/:jid/hide', (req, res) => { const p = getProfile(req); db.prepare('UPDATE matches SET hidden = 1 WHERE profile_id = ? AND job_id = ?').run(p.id, req.params.jid); res.json({ ok: true }); });
   app.post('/api/profiles/:pid/jobs', async (req, res) => {
     const p = getProfile(req); need(readLimit(req.user.id), 429, 'Too many pages this hour. Try again later.'); const b = req.body || {}; let job;
@@ -195,9 +255,10 @@ export function createApp(db) {
     const old = db.prepare('SELECT * FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id);
     need(!old || !AFTER_APPROVAL.includes(old.status), 409, 'This application was already sent, so its resume is kept as it was.');
     let variants = buildVariants(p, job), note = '';
-    if (req.body?.ai && aiReady()) {
-      if (!aiAllowed(req.user.id)) note = 'Today\'s AI limit is used up, so these use your own wording.';
-      else try { variants = applyAiWording(p, job, variants, await wordResume(p, job)); } catch (e) { if (!(e instanceof AiError)) throw e; note = `${e.message} These use your own wording.`; }
+    const ai = req.body?.ai && aiFor(req.user.id);
+    if (ai) {
+      if (!aiAllowed(req.user.id)) note = `${LIMIT}, so these use your own wording.`;
+      else try { variants = applyAiWording(p, job, variants, await wordResume(ai, p, job)); } catch (e) { if (!(e instanceof AiError)) throw e; note = `${e.message} These use your own wording.`; }
     }
     db.prepare(`INSERT INTO applications (profile_id, job_id, status, variants, history, updated) VALUES (?, ?, 'draft', ?, ?, ?)
       ON CONFLICT (profile_id, job_id) DO UPDATE SET status = 'draft', variants = excluded.variants, chosen = NULL, approved_hash = NULL, approved_at = NULL, history = excluded.history, updated = excluded.updated`)

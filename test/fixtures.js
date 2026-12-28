@@ -63,3 +63,22 @@ export function fakeBoards(url, init = {}) {
     { id: 2, title: 'DevOps Engineer', location: { name: 'Remote - India' }, absolute_url: 'https://x', content: 'x' }] });
   return reply({}, 503);
 }
+
+// Stands in for Claude. Some of its answers are wrong on purpose.
+export const claude = { calls: [], stop: 'end_turn', status: 200, fail: '' };
+export function fakeClaude(url, init) {
+  const key = new Headers(init.headers).get('authorization').replace('Bearer ', ''); const u = String(url);
+  if (key.endsWith('bad')) return reply({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }, 401);
+  if (u.includes('/v1/models/')) return reply({ type: 'model', id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6' });
+  const body = JSON.parse(init.body); claude.calls.push({ key, body });
+  if (claude.status !== 200) return reply({ type: 'error', error: { type: 'invalid_request_error', message: claude.fail } }, claude.status);
+  const text = body.messages[0].content.map((b) => b.text).join('\n'); const line = (re) => Number(text.match(new RegExp(`\\[(\\d+)\\] [^\\n]*${re}`))?.[1] ?? 999);
+  const answer = { role: 'same', requirements: [
+    { quote: 'Lead a team of engineers who run Kubernetes and CI/CD', kind: 'duty', match: 'yes', proof: [line('Led a team of 5')], note: 'Leads five engineers.' },
+    { quote: 'Strong Terraform and Kubernetes skills', kind: 'req', match: 'yes', proof: [line('Terraform modules'), line('12 services')], note: '' },
+    { quote: '7+ years of experience with cloud platforms such as Azure or AWS', kind: 'req', match: 'yes', proof: [line('landing zones')], note: '' },
+    { quote: 'Snowflake administration', kind: 'req', match: 'yes', proof: [999], note: 'Trust me.' },
+    { quote: 'Python scripting', kind: 'pref', match: 'yes', proof: [line('Python scripts')], note: '' },
+    { quote: 'Ten years of Rust', kind: 'req', match: 'yes', proof: [0], note: 'This is not in the posting.' }] };
+  return reply({ id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-6', stop_reason: claude.stop, content: [{ type: 'thinking', thinking: '', signature: 's' }, { type: 'text', text: JSON.stringify(answer) }], usage: { input_tokens: 1000, cache_creation_input_tokens: 2000, cache_read_input_tokens: 0, output_tokens: 3000 } });
+}

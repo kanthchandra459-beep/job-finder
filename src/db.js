@@ -32,6 +32,15 @@ export function openDb(dir = process.env.DATA_DIR || './data') {
     CREATE TABLE IF NOT EXISTS ai_usage (
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL, n INTEGER NOT NULL,
       PRIMARY KEY (user_id, day));
+    CREATE TABLE IF NOT EXISTS ai_settings (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL, monthly REAL NOT NULL, auto INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS ai_spend (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, month TEXT NOT NULL, usd REAL NOT NULL,
+      PRIMARY KEY (user_id, month));
+    CREATE TABLE IF NOT EXISTS judgements (
+      profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      hash TEXT NOT NULL, data TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (profile_id, job_id));
   `);
   return db;
 }
