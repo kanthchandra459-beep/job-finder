@@ -93,7 +93,7 @@ function addJob() {
   const d = dialog(h('div.stack', h('h2', 'Add a job'), h('p.soft', 'For a job you found anywhere else.'), field('Job link', url), h('div', h('button.main', { onclick: send(() => ({ url: url.value })) }, 'Read this link')), h('details', h('summary', 'Paste the description instead'), h('div.stack', field('Job title', title), field('Employer', emp), field('Location', loc), field('Full description', text), h('div', h('button.main', { onclick: send(() => ({ url: url.value, title: title.value, employer: emp.value, location: loc.value, text: text.value })) }, 'Add job')))), h('div', h('button', { onclick: () => d.close() }, 'Cancel'))));
 }
 async function jobDetail(jid, box, p) {
-  const { job, score: s, application: a } = await api(P(`/jobs/${jid}`)); const groups = [['req', 'Required'], ['pref', 'Preferred'], ['duty', 'The work']]; const word = { yes: 'Yes', partly: 'Partly', no: 'Not shown', check: 'Check' };
+  const { job, score: s, application: a } = await api(P(`/jobs/${jid}`)); const groups = [['req', 'Required'], ['pref', 'Preferred'], ['duty', 'The work']]; const word = { yes: 'Yes', partly: 'Partly', no: 'Not shown' }; const unclear = s.requirements.filter((r) => r.match === 'check');
   const ai = h('input', { type: 'checkbox', checked: S.me.ai });
   const own = async (skill) => {
     const pick = h('select', p.jobs.map((j, i) => h('option', { value: i }, [j.title, j.company].filter(Boolean).join(', ')))), what = h('textarea');
@@ -106,7 +106,8 @@ async function jobDetail(jid, box, p) {
     h('div.row', a ? h('a.btn.main', { href: `#/applications/${a.id}` }, 'Open the resume versions') : h('button.main', { onclick: act(async () => { const r = await api(P(`/jobs/${jid}/tailor`), { method: 'POST', body: { ai: ai.checked } }); if (r.note) toast(r.note); go(`applications/${r.id}`); }, S.me.ai ? 'Writing, this can take a minute or two' : 'Making the versions') }, 'Make resume versions'), link(job.url, 'See the original posting'), h('button.link', { onclick: act(async () => { await api(P(`/jobs/${jid}/hide`), { method: 'POST', body: {} }); go('jobs'); }) }, 'Hide this job')),
     !a && S.me.ai && h('label.c.small', ai, 'Let AI reword lines. Every rewrite is checked against the profile.'),
     s.skills.missing.length > 0 && h('div.stack', { style: 'gap:6px' }, h('h3', 'Asked for, but not in the resume'), h('p.small.soft', 'Choose one if it is true and was left out.'), h('div.chips', s.skills.missing.map((k) => h('button.small', { style: 'min-height:32px;padding:4px 10px', onclick: () => own(k) }, k)))),
-    groups.map(([k, name]) => { const rows = s.requirements.filter((r) => r.kind === k); return rows.length > 0 && h('section', h('h3', { style: 'padding:8px 0' }, name), rows.map((r) => h('div.req', h(`span.tag.${r.match}`, word[r.match]), h('div', h('p', r.text), r.note && h('p.small.soft', r.note), r.evidence && h('p.small.ev', `${r.evidence.from}: ${r.evidence.text}`))))); }),
+    groups.map(([k, name]) => { const rows = s.requirements.filter((r) => r.kind === k && r.match !== 'check'); return rows.length > 0 && h('section', h('h3', { style: 'padding:8px 0' }, name), rows.map((r) => h('div.req', h(`span.tag.${r.match}`, word[r.match]), h('div', h('p', r.text), r.note && h('p.small.soft', r.note), r.evidence && h('p.small.ev', `${r.evidence.from}: ${r.evidence.text}`))))); }),
+    unclear.length > 0 && h('details', h('summary', `${unclear.length} more to check yourself`), h('p.small.soft', 'These could not be compared automatically and are not in the score.'), h('ul', unclear.map((r) => h('li.small', r.text)))),
     h('details', h('summary', 'Full description'), h('p.desc', job.description))));
   if (matchMedia('(max-width:860px)').matches) scrollTo(0, 0);
 }

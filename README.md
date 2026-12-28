@@ -4,7 +4,7 @@ Finds jobs for anyone, compares each posting with their resume, makes resume ver
 
 ## Start it
 
-**Windows:** install Node.js (LTS) from https://nodejs.org, then double-click `start-windows.bat`.
+**Windows:** on GitHub choose Code, then Download ZIP, and extract it. Install Node.js (LTS) from https://nodejs.org, then double-click `start-windows.bat` in the extracted folder.
 
 **Mac or Linux:** `npm ci && npm start`, then open http://localhost:4310.
 

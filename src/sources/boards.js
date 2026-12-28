@@ -47,7 +47,8 @@ export const boards = {
       const r = await fetchJson(`https://api.ashbyhq.com/posting-api/job-board/${enc(decodeURIComponent(c.slug))}?includeCompensation=true`);
       return (r.jobs || []).filter((j) => j.isListed !== false).map((j) => ({
         ref: j.id, title: j.title, location: [j.location, ...(j.secondaryLocations || []).map((l) => l.location)].filter(Boolean).join('; '),
-        remote: Boolean(j.isRemote), url: j.jobUrl, applyUrl: j.applyUrl || j.jobUrl, posted: iso(j.publishedAt), type: j.employmentType || '',
+        remote: j.workplaceType ? j.workplaceType === 'Remote' : Boolean(j.isRemote), // isRemote is also set on hybrid jobs
+         url: j.jobUrl, applyUrl: j.applyUrl || j.jobUrl, posted: iso(j.publishedAt), type: j.employmentType || '',
         pay: j.compensation?.compensationTierSummary || '', description: j.descriptionPlain || htmlToText(j.descriptionHtml),
       }));
     },

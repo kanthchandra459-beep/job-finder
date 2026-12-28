@@ -3,7 +3,7 @@
 import { escapeRe } from './text.js';
 
 const raw = `
-Azure=microsoft azure|AWS=amazon web services|GCP=google cloud,google cloud platform|Kubernetes=k8s,AKS,EKS,GKE|Docker=containerization,containerized,containers|OpenShift|Helm|Istio=service mesh
+Azure=microsoft azure|AWS=amazon web services|GCP=google cloud,google cloud platform|Kubernetes=k8s,AKS,EKS,GKE|Docker|containers=containerization,containerized,containerize,containerised|OpenShift|Helm|Istio=service mesh
 Terraform|CloudFormation|Bicep=ARM templates|Pulumi|Ansible|Chef|Puppet|infrastructure as code=IaC,infrastructure-as-code
 CI/CD=CICD,continuous integration,continuous delivery,continuous deployment,build pipelines,deployment pipelines|Jenkins|GitHub Actions|GitLab=gitlab ci|Azure DevOps|Argo CD=argocd|GitOps|Git=github,bitbucket|Maven|Nexus|SonarQube|Artifactory
 DevOps|DevSecOps|SRE=site reliability,site reliability engineering|platform engineering|release management|change management|incident management=incident response,on-call|disaster recovery=business continuity|high availability|observability|monitoring|Prometheus|Grafana|Splunk|Datadog|Dynatrace|New Relic|ELK=elasticsearch,logstash,kibana|ITIL|ServiceNow
@@ -30,3 +30,15 @@ for (const s of skills) if (CASED.has(s.name)) s.re = new RegExp(s.re.source);
 
 export const findSkills = (text) => skills.filter((s) => s.re.test(text || '')).map((s) => s.name);
 export const hasSkill = (text, name) => skills.find((s) => s.name === name)?.re.test(text || '') ?? false;
+
+// Having the first shows the second. It never works the other way round.
+const IMPLIES = {
+  'infrastructure as code': ['Terraform', 'CloudFormation', 'Bicep', 'Pulumi'], containers: ['Docker', 'Kubernetes', 'OpenShift'], 'CI/CD': ['Jenkins', 'GitHub Actions'], DevOps: ['DevSecOps', 'CI/CD'],
+  monitoring: ['Prometheus', 'Grafana', 'Splunk', 'Datadog', 'Dynatrace', 'New Relic', 'observability'], compliance: ['HIPAA', 'SOC 2', 'PCI DSS', 'SOX', 'FedRAMP'],
+  accounting: ['accounts payable', 'accounts receivable'], EHR: ['Epic', 'Cerner'], 'patient care': ['registered nurse'], CRM: ['Salesforce', 'HubSpot'],
+};
+export function shownSkills(text) {
+  const out = new Set(findSkills(text));
+  for (let i = 0; i < 2; i++) for (const [k, from] of Object.entries(IMPLIES)) if (from.some((f) => out.has(f))) out.add(k);
+  return out;
+}

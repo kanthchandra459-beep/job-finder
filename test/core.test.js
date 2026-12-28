@@ -42,6 +42,7 @@ test('skills need whole words and the right capitals', () => {
 
 test('titles and places', () => {
   assert.ok(titleRelevance('Sr. Site Reliability Engineer', ['DevOps Lead']) >= 0.5); assert.equal(titleRelevance('Mechanical Engineer', ['DevOps Engineer']), 0); assert.ok(titleRelevance('Registered Nurse II', ['Registered Nurse']) >= 0.9);
+  assert.ok(titleRelevance('Data Science Lead, Cloud Growth', ['DevOps Lead']) < 0.6); assert.equal(titleRelevance('DevOps Intern', ['DevOps Lead']), 0);
   const p = person(); const at = (location, remote) => locationFit({ title: '', location, remote }, p);
   assert.equal(at('Raleigh, NC'), 'yes'); assert.equal(at('Charlotte, North Carolina'), 'near'); assert.equal(at('Austin, TX'), 'no'); assert.equal(at('Remote - US'), 'yes'); assert.equal(at('Remote - India'), 'no'); assert.equal(at('3 Locations'), 'maybe');
   assert.deepEqual(statesIn('Washington, DC'), ['DC']); assert.deepEqual(statesIn('Charleston, West Virginia'), ['WV']);

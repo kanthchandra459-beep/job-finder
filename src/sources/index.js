@@ -4,11 +4,11 @@ import { boards } from './boards.js';
 import { readPostings } from './page.js';
 import { fetchPage } from '../net.js';
 import { directory, statePortals } from './directory.js';
-import { titleRelevance, locationFit, stateOf } from '../match.js';
+import { searchTerms, titleRelevance, locationFit, stateOf } from '../match.js';
 
 export const jobId = (source, ref) => createHash('sha256').update(`${source}|${ref}`).digest('hex').slice(0, 20);
 const FRESH = 6 * 3600 * 1000;
-const DETAILS_PER_SOURCE = 25;
+const DETAILS_PER_SOURCE = 12;
 
 const readBoard = (s, q) => (s.kind === 'page'
   ? fetchPage(s.page).then(({ url, html }) => readPostings(html, url))
@@ -26,7 +26,7 @@ export async function runSearch(db, profileId, profile, custom = [], onProgress 
   const all = [...directory, ...custom];
   const picked = all.filter((s) => !profile.skipSources.includes(s.id)
     && (s.area === 'US' || !s.area || profile.locations.some((l) => stateOf(l) === s.area)));
-  const query = { terms: profile.targetRoles, locations: profile.locations, remote: profile.remote };
+  const query = { terms: searchTerms(profile.targetRoles), locations: profile.locations, remote: profile.remote };
   let done = 0;
   const report = await pool(picked, 6, async (s) => {
     const row = { id: s.id, name: s.name, sector: s.sector, read: 0, kept: 0 };

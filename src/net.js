@@ -58,16 +58,33 @@ export async function fetchPage(address, hops = 4) {
   return { url: url.href, html: res.body };
 }
 
-export async function fetchJson(url, { method = 'GET', body, headers = {} } = {}) {
-  const res = await fetch(url, {
+// Workday sites on the same server group (wd1, wd5 and so on) share one limit, so each group
+// gets one request at a time with a pause between them.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const turns = new Map();
+const waitTurn = (group, ms) => { const t = (turns.get(group) || Promise.resolve()).then(() => sleep(ms)); turns.set(group, t); return t; };
+
+export async function fetchJson(url, opts = {}) {
+  const shared = new URL(url).hostname.match(/\.(wd\d+)\.myworkdayjobs\.com$/)?.[1];
+  if (shared) await waitTurn(shared, Number(process.env.WORKDAY_GAP_MS || 700));
+  let res = await send(url, opts);
+  if (res.status === 429) { // asked to slow down: wait as told, then try once more
+    const ms = Math.min(30, Number(res.headers.get('retry-after')) || 8) * 1000;
+    await (shared ? waitTurn(shared, ms) : sleep(ms));
+    res = await send(url, opts);
+  }
+  if (!res.ok) throw new Error({ 404: 'Not found on this job board.', 429: 'The job board is busy. Try again in a few minutes.' }[res.status] || `The job board answered with error ${res.status}.`);
+  return res.json();
+}
+
+function send(url, { method = 'GET', body, headers = {} }) {
+  return fetch(url, {
     method,
     headers: { ...HEADERS, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
     body: body && JSON.stringify(body),
     redirect: 'error',
     signal: AbortSignal.timeout(25000),
   });
-  if (!res.ok) throw new Error(res.status === 404 ? 'Not found on this job board.' : `The job board answered with error ${res.status}.`);
-  return res.json();
 }
 
 export async function pool(items, size, fn) {

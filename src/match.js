@@ -1,9 +1,9 @@
-import { findSkills, hasSkill } from './skills.js';
+import { findSkills, hasSkill, shownSkills } from './skills.js';
 import { words, escapeRe } from './text.js';
 
 // ---------- Places ----------
 const STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming', DC: 'District of Columbia' };
-const ABROAD = /\b(india|canada|united kingdom|uk|england|ireland|germany|france|spain|poland|portugal|netherlands|israel|mexico|brazil|argentina|colombia|philippines|singapore|australia|japan|china|romania|ukraine|czech|hungary|italy|sweden|switzerland|emea|apac|latam|europe|costa rica|malaysia|vietnam|egypt|south africa|london|toronto|bangalore|bengaluru|hyderabad|pune|chennai|dublin|berlin|paris|krakow|warsaw|tel aviv|IND\d+)\b/i;
+const ABROAD = /\b(india|canada|united kingdom|uk|england|ireland|germany|france|spain|poland|portugal|netherlands|israel|mexico|brazil|argentina|colombia|philippines|singapore|australia|japan|china|romania|ukraine|czech|hungary|italy|sweden|switzerland|emea|apac|latam|europe|costa rica|malaysia|vietnam|egypt|south africa|middle east|dubai|united arab emirates|saudi arabia|london|toronto|bangalore|bengaluru|hyderabad|pune|chennai|dublin|berlin|paris|krakow|warsaw|tel aviv|IND\d+)\b/i;
 const US = /\b(united states|usa|u\.s\.a?|us)\b/i;
 
 export function statesIn(text = '') {
@@ -48,7 +48,14 @@ const FAMILIES = [
 ];
 const titleWords = (t) => [...new Set(words(t.replace(/full[ -]stack/gi, 'fullstack').replace(/dev ops/gi, 'devops')))].filter((w) => !LEVEL.has(w));
 
+// What to type into a job board: the subject of each role finds more than its full title.
+export function searchTerms(roles) {
+  const out = roles.map((r) => { const w = titleWords(r).filter((x) => !GENERIC.has(x)); return w.length ? w.slice(0, 2).join(' ') : r; });
+  return [...new Set(out)].slice(0, 4);
+}
+
 export function titleRelevance(title, roles) {
+  if (/\bintern(ship)?\b/i.test(title) && !roles.some((r) => /\bintern/i.test(r))) return 0;
   const have = titleWords(title); let best = 0;
   for (const role of roles) {
     const want = titleWords(role); if (!want.length) continue;
@@ -57,7 +64,9 @@ export function titleRelevance(title, roles) {
     const s = subject.length ? subject.reduce((n, w) => n + hit(w), 0) / subject.length : null;
     const k = kind.length ? kind.filter((w) => have.includes(w)).length / kind.length : 1;
     if (s === 0) continue; // sharing only "engineer" or "manager" is not a match
-    best = Math.max(best, s === null ? k : 0.75 * s + 0.25 * k);
+    const field = (w) => FAMILIES.findIndex((f) => f.includes(w)); const mine = want.map(field);
+    const other = have.some((w) => field(w) >= 0 && !mine.includes(field(w))) || have.includes('product') !== want.includes('product'); // such as "Data Lead, Cloud"
+    best = Math.max(best, (s === null ? k : 0.75 * s + 0.25 * k) * (other && s !== 1 ? 0.7 : 1));
   }
   return best;
 }
@@ -91,7 +100,7 @@ export function evidenceLines(p) {
   ];
 }
 export const profileText = (p) => [p.headline, ...evidenceLines(p).map((e) => e.text)].join('\n');
-export const profileSkills = (p) => { const s = new Set(findSkills(profileText(p))); if (p.teamSize) s.add('team leadership'); return s; };
+export const profileSkills = (p) => { const s = shownSkills(profileText(p)); if (p.teamSize) s.add('team leadership'); return s; };
 
 // ---------- The posting ----------
 const HEAD = [
@@ -101,6 +110,7 @@ const HEAD = [
   ['duty', /responsib|duties|you.?ll (do|be doing)|what you will do|the role|role overview|day.to.day|job (summary|description)|overview|key (tasks|activities)|position (summary|purpose)|essential functions|your impact/i],
 ];
 const isHeading = (l) => l.length < 75 && !/^•/.test(l) && !/[.;,]$/.test(l) && (l.endsWith(':') || l.split(' ').length <= 9);
+const BOILER = /\b(salary|base pay|pay range|compensation|equal opportunity|geographic locations?|accommodations?|e-verify|background check|401\(?k|without regard to|benefits|rsus?|equity grant)\b/i;
 const YEARS = /(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|–|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b/i;
 const LEAD = /\b(direct reports|people manage|supervis\w+|(?:manag|lead|led|build|mentor|coach)\w*\s+(?:\w+[\s,]+){0,5}(?:teams?|engineers|staff|people|employees|managers))\b/i;
 const DEGREE = /\b(bachelor|master|associate.?s? degree|b\.?s\.?c?\b|m\.?s\.?\b(?= in| degree)|college degree|degree in|ph\.?d|high school|ged)\b/i;
@@ -113,13 +123,13 @@ export function readRequirements(description) {
     if (section === 'skip') continue;
     const pieces = line.startsWith('•') || line.length < 220 ? [line.replace(/^[•*-]\s*/, '')] : line.split(/(?<=[.;])\s+(?=[A-Z])/);
     for (const text of pieces) {
-      if (text.length < 4 || text.length > 600) continue;
+      if (text.length < 4 || text.length > 600 || BOILER.test(text)) continue;
       const kind = section || (YEARS.test(text) || /must|require/i.test(text) ? 'req' : 'duty');
       out.push({ text, kind: kind === 'req' && /\b(preferred|a plus|nice to have|desirable)\b/i.test(text) ? 'pref' : kind });
     }
   }
   const seen = new Set();
-  return out.filter((r) => !seen.has(r.text) && seen.add(r.text)).map((r) => ({ ...r, skills: findSkills(r.text) }))
+  return out.filter((r) => !seen.has(r.text) && seen.add(r.text)).map((r) => ({ ...r, skills: findSkills(r.text.replace(/\b(?:is|are|we.re|now|currently) hiring\b|hiring (?:range|manager|process)/gi, '')) }))
     .filter((r) => r.kind !== 'duty' || r.skills.length || LEAD.test(r.text)).slice(0, 45)
     .map((r) => (!sawReq && r.kind === 'duty' ? { ...r, kind: 'req' } : r));
 }
@@ -132,19 +142,21 @@ function rate(req, p, have, lines) {
     const either = /\bor\b|such as|e\.g\.|including|like\b|similar|\betc\b/i.test(text);
     parts.push(!missing.length ? 1 : !hit.length ? 0 : either ? (hit.length >= missing.length ? 1 : 0.5) : 0.5);
     if (missing.length) notes.push(`Not in the resume: ${missing.join(', ')}`);
-    const best = lines.map((l) => ({ l, n: hit.filter((s) => hasSkill(l.text, s)).length + (l.job ? 1.5 : 0) })).sort((a, b) => b.n - a.n)[0];
-    if (hit.some((s) => hasSkill(best.l.text, s))) evidence = best.l;
+    const best = lines.map((l) => ({ l, n: hit.filter((s) => (l.has ||= shownSkills(l.text)).has(s)).length + (l.job ? 1.5 : 0) })).sort((a, b) => b.n - a.n)[0];
+    if (hit.some((s) => best.l.has.has(s))) evidence = best.l;
   }
   const y = text.match(YEARS);
   if (y && !/years? (of age|old)/i.test(text)) {
     const need = Number(y[1]); const total = totalYears(p);
     if (!total) notes.push('Add job dates so years can be compared');
     else {
-      parts.push(total >= need ? 1 : total >= need - 1 ? 0.5 : 0);
+      const general = req.skills.length || /(?:years?|yrs?)\W+(?:of )?(?:(?:professional|work|relevant|related|total|overall|industry|progressive) )*experience\s*(?:[.,;]|$|required|preferred)/i.test(text);
+      parts.push(total >= need ? (general ? 1 : 0.5) : total >= need - 1 ? 0.5 : 0);
+      if (total >= need && !general) notes.push('Check that it is the same kind of work');
       notes.push(`${total} years in total, ${need} asked`);
       const main = req.skills.find((s) => have.has(s));
       if (main && total >= need) {
-        const n = Math.floor(spanYears(p.jobs.filter((j) => hasSkill([j.title, ...j.bullets].join('\n'), main))));
+        const n = Math.floor(spanYears(p.jobs.filter((j) => shownSkills([j.title, ...j.bullets].join('\n')).has(main))));
         if (n < need) { parts.push(0.5); notes.push(n ? `about ${n} of them show ${main}` : `no dated job shows ${main}`); }
       }
     }
@@ -203,6 +215,8 @@ export function scoreJob(job, p) {
     if (asked) reasons.push(`The resume shows ${strong} of the ${asked} listed requirements that can be compared.`);
     if (gaps.length) reasons.push(`${gaps.length} required ${gaps.length === 1 ? 'item is' : 'items are'} not shown.`);
     if (gaps.length >= 3 && level === 3) level = 2;
+    const rel = titleRelevance(job.title, p.targetRoles);
+    if (p.targetRoles.length && rel < 0.6) { level = Math.min(level, 2); reasons.push('The title points to a different kind of role than the ones chosen.'); }
     const age = job.posted ? (Date.now() - new Date(job.posted)) / 86400000 : 0;
     if (age > 45) { level = Math.max(1, level - 1); reasons.push(`Posted about ${Math.round(age)} days ago, so it may be well along or closed.`); }
     if (p.sponsorship === 'yes' && !terms.some((t) => t.code.startsWith('sponsor'))) reasons.push('Visa sponsorship is not mentioned. Ask before you apply.');

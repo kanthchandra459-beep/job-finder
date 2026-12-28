@@ -4,7 +4,7 @@ import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { RESUME, POSTING, fakeBoards } from './fixtures.js';
 
-const realFetch = globalThis.fetch; let server, base; delete process.env.ANTHROPIC_API_KEY;
+const realFetch = globalThis.fetch; let server, base; delete process.env.ANTHROPIC_API_KEY; process.env.WORKDAY_GAP_MS = 1;
 before(async () => { globalThis.fetch = async (u, i) => fakeBoards(u, i); server = createApp(openDb(':memory:')).listen(0, '127.0.0.1'); await new Promise((r) => server.once('listening', r)); base = `http://127.0.0.1:${server.address().port}/api`; });
 after(() => { globalThis.fetch = realFetch; server.close(); });
 
