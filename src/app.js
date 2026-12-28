@@ -161,8 +161,10 @@ export function createApp(db) {
     try { text = Buffer.isBuffer(req.body) ? await fileToText(req.body) : String(req.body?.text || ''); } catch (e) { throw new Problem(400, /^(Use a|This) /.test(e.message) ? e.message : 'That file could not be read. Try a PDF or Word (.docx) file.'); }
     need(text.trim().length > 100, 400, 'There is too little text to read.'); need(text.length < 100000, 400, 'That file is too long to be a resume.');
     const draft = textToProfile(text); let note = '';
-    const ai = aiFor(req.user.id);
-    if (ai && aiAllowed(req.user.id)) {
+    // The built-in reader answers at once. The page then asks again with ?ai=1, which can take a minute or two.
+    const ai = req.query.ai ? aiFor(req.user.id) : null;
+    if (ai && !aiAllowed(req.user.id)) note = `${LIMIT}.`;
+    else if (ai) {
       try { return res.json({ profile: Profile.parse({ ...draft, ...await readResume(ai, text) }), ai: true }); } catch (e) { note = e instanceof AiError ? e.message : 'The AI answer did not fit the profile.'; }
     }
     res.json({ profile: draft, ai: false, note });

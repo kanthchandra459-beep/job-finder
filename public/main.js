@@ -30,7 +30,7 @@ function auth(isNew = true) {
 
 // ---------- Profile ----------
 async function profileView() {
-  const p = await api(P()); let jobs = structuredClone(p.jobs); let dirty = false; const F = {};
+  const p = await api(P()); let jobs = structuredClone(p.jobs); let dirty = false, touched = false; const F = {};
   const inp = (k, v, o = {}) => (F[k] = h(o.area ? 'textarea' : 'input', { value: v ?? '', oninput: () => { dirty = true; }, ...o, area: undefined }));
   const sel = (k, v, opts) => (F[k] = h('select', { onchange: () => { dirty = true; } }, opts.map(([a, b]) => h('option', { value: a, selected: a === v }, b))));
   const jobBox = h('div.stack');
@@ -38,24 +38,48 @@ async function profileView() {
     const e = (k, l, hint) => field(l, h('input', { value: j[k], oninput: (ev) => { j[k] = ev.target.value; dirty = true; } }), hint);
     return h('div.jobedit.stack', h('div.grid2', e('title', 'Job title'), e('company', 'Employer'), e('start', 'Start', 'For example Apr 2018'), e('end', 'End', 'Or Present'), e('location', 'Location')),
       field('What you did', h('textarea', { rows: Math.min(14, 3 + j.bullets.length * 2), value: j.bullets.join('\n'), oninput: (ev) => { j.bullets = lines(ev.target.value); dirty = true; } }), 'One point on each line. Include numbers where you can.'),
-      h('div', h('button.link', { type: 'button', onclick: () => { jobs.splice(i, 1); dirty = true; drawJobs(); } }, 'Remove this job')));
-  }), h('div', h('button', { type: 'button', onclick: () => { jobs.push({ title: '', company: '', location: '', start: '', end: '', bullets: [] }); drawJobs(); } }, 'Add a job')));
+      h('div', h('button.link', { type: 'button', onclick: () => { jobs.splice(i, 1); dirty = touched = true; drawJobs(); } }, 'Remove this job')));
+  }), h('div', h('button', { type: 'button', onclick: () => { jobs.push({ title: '', company: '', location: '', start: '', end: '', bullets: [] }); touched = true; drawJobs(); } }, 'Add a job')));
   const fill = (d) => { // a read resume replaces resume facts and keeps search choices that are already set
+    if (d.jobs.length) jobs = d.jobs;
     for (const k of ['name', 'headline', 'email', 'phone', 'location', 'summary']) F[k].value = d[k] || F[k].value;
     for (const k of ['links', 'awards', 'certifications', 'education']) F[k].value = d[k].length ? d[k].join('\n') : F[k].value;
-    F.skills.value = d.skills.join(', '); if (d.teamSize) F.teamSize.value = d.teamSize; if (d.jobs.length) jobs = d.jobs;
-    F.targetRoles.value ||= d.targetRoles.join('\n'); F.locations.value ||= d.locations.join('\n'); dirty = true; drawJobs();
+    F.skills.value = d.skills.join(', '); if (d.teamSize) F.teamSize.value = d.teamSize; 
+    F.targetRoles.value ||= d.targetRoles.join('\n'); F.locations.value ||= d.locations.join('\n'); dirty = true; touched = false; drawJobs();
   };
-  const read = async (opts) => { const r = await api('/read-resume', { method: 'POST', ...opts }); fill(r.profile); toast(`${r.note ? `${r.note} ` : ''}Resume read. Check each part below, then save.`); };
-  const file = h('input', { type: 'file', accept: '.pdf,.docx,.txt', 'aria-label': 'Resume file', onchange: act(async (e) => { const f = e.target.files[0]; if (!f) return; toast('Reading the resume'); await read({ raw: f }); }) });
+  const state = h('div.stack', { role: 'status' }); let turn = 0;
+  const tell = (kind, ...x) => state.replaceChildren(h(`div.note${kind}.stack`, ...x));
+  const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const found = (d) => `found ${count(d.jobs.length, 'job')}, ${count(d.skills.length, 'skill')}, ${count(d.education.length, 'education line')}, ${count(d.awards.length, 'award')} and ${count(d.certifications.length, 'certification')}`;
+  // A new profile is saved at once. One that already has a work history waits for the person to save.
+  const fresh = !p.jobs.length;
+  const put = async (d) => { fill(d); if (fresh) await store(); };
+  const next = () => (fresh ? h('div.row', h('b', 'The profile is filled in and saved.'), h('span', 'Check each part below.'), h('a', { href: '#/jobs' }, 'Go to jobs')) : h('b', 'The profile is filled in. Check each part below, then choose Save profile.'));
+  const read = async (opts, name = 'the text') => {
+    const mine = ++turn; const here = () => mine === turn && state.isConnected;
+    tell('', h('b', `Reading ${name}`), h('progress', { 'aria-label': 'Reading the resume' }));
+    try {
+      const { profile } = await api('/read-resume', { method: 'POST', ...opts }); if (!here()) return;
+      await put(profile); const first = `${name}: ${found(profile)}`; if (!S.me.ai) return tell('', next(), h('span', `${first}.`));
+      tell('', next(), h('span', `${first}. AI is now reading it more closely, which can take a minute or two. Stay on this page to get the result.`), h('progress', { 'aria-label': 'AI is reading the resume' }));
+      let r; try { r = await api('/read-resume?ai=1', { method: 'POST', ...opts }); } catch (e) { r = { note: e.message }; }
+      if (!here()) return;
+      if (!r.ai) return tell('', next(), h('span', `${first}. ${r.note || 'AI did not read it.'} The built-in reader was used instead.`));
+      const use = async () => { await put(r.profile); tell('', next(), h('span', `${name}: ${found(r.profile)}, read by AI.`)); };
+      if (!touched) return await use();
+      tell('', h('b', 'AI finished reading the resume.'), h('span', `It ${found(r.profile)}. You changed the profile in the meantime, so nothing was replaced.`), h('div', h('button', { type: 'button', onclick: act(use) }, 'Replace with the AI reading')));
+    } catch (e) { if (here()) tell('.bad', h('b', `Could not read ${name}`), h('span', e.message)); }
+  };
+  const file = h('input', { type: 'file', accept: '.pdf,.docx,.txt', 'aria-label': 'Resume file', onchange: act(async (e) => { const f = e.target.files[0]; if (!f) return; await read({ raw: f }, f.name); }), onclick: (e) => { e.target.value = ''; } }); // emptied on click, so the same file can be chosen again
   const paste = h('textarea', { 'aria-label': 'Resume text' });
-  const save = act(async () => {
+  const store = async () => {
     const body = { ...p, name: F.name.value, headline: F.headline.value, email: F.email.value, phone: F.phone.value, location: F.location.value, summary: F.summary.value, links: lines(F.links.value), skills: commas(F.skills.value), awards: lines(F.awards.value), certifications: lines(F.certifications.value), education: lines(F.education.value), yearsExperience: F.yearsExperience.value === '' ? '' : Number(F.yearsExperience.value), teamSize: F.teamSize.value === '' ? '' : Number(F.teamSize.value), targetRoles: lines(F.targetRoles.value), locations: lines(F.locations.value), remote: F.remote.checked, sponsorship: F.sponsorship.value, citizen: F.citizen.value, jobs: jobs.filter((j) => j.title || j.company || j.bullets.length) };
-    delete body.id; await api(P(), { method: 'PUT', body }); dirty = false; S.people = await api('/profiles'); drawBar('profile'); toast('Profile saved');
-  }, 'Saving');
+    delete body.id; await api(P(), { method: 'PUT', body }); dirty = false; S.people = await api('/profiles'); drawBar('profile');
+  };
+  const save = act(async () => { await store(); toast('Profile saved'); }, 'Saving');
   const yn = [['', 'Not answered'], ['yes', 'Yes'], ['no', 'No']];
-  show(h('form.stack', { onsubmit: save }, h('div.row.between', h('h1', p.name ? `Profile: ${p.name}` : 'New profile'), h('button.link', { type: 'button', onclick: () => { const d = dialog(h('div.stack', h('h2', `Delete ${p.name || 'this person'}?`), h('p', 'This removes the profile, its jobs and its applications. It cannot be undone.'), h('div.row', h('button', { onclick: () => d.close() }, 'Keep'), h('button.main', { onclick: act(async () => { await api(P(), { method: 'DELETE' }); d.close(); S.people = await api('/profiles'); if (!S.people.length) return addPerson(); setPerson(S.people[0].id); go('home'); }) }, 'Delete')))); } }, 'Delete this person')),
-    h('section.panel.stack', h('h2', 'Start from a resume'), h('p.soft', 'Choose a PDF, Word or text file. LinkedIn works too: on your LinkedIn profile choose More, then Save to PDF, and add that file here.'), file, h('details', h('summary', 'Paste text instead'), h('div.stack', paste, h('div', h('button', { type: 'button', onclick: act(() => read({ body: { text: paste.value } }), 'Reading') }, 'Read this text'))))),
+  show(h('form.stack', { onsubmit: save, oninput: (e) => { if (e.target !== file && e.target !== paste) touched = true; } }, h('div.row.between', h('h1', p.name ? `Profile: ${p.name}` : 'New profile'), h('button.link', { type: 'button', onclick: () => { const d = dialog(h('div.stack', h('h2', `Delete ${p.name || 'this person'}?`), h('p', 'This removes the profile, its jobs and its applications. It cannot be undone.'), h('div.row', h('button', { onclick: () => d.close() }, 'Keep'), h('button.main', { onclick: act(async () => { await api(P(), { method: 'DELETE' }); d.close(); S.people = await api('/profiles'); if (!S.people.length) return addPerson(); setPerson(S.people[0].id); go('home'); }) }, 'Delete')))); } }, 'Delete this person')),
+    h('section.panel.stack', h('h2', 'Start from a resume'), h('p.soft', 'Choose a PDF, Word or text file and the profile below is filled in for you. LinkedIn works too: on your LinkedIn profile choose More, then Save to PDF, and add that file here.'), file, state, h('details', h('summary', 'Paste text instead'), h('div.stack', paste, h('div', h('button', { type: 'button', onclick: act(() => read({ body: { text: paste.value } }), 'Reading') }, 'Read this text'))))),
     h('section.panel.stack', h('h2', 'What to look for'), h('div.grid2', field('Job titles', inp('targetRoles', p.targetRoles.join('\n'), { area: true }), 'One on each line, such as DevOps Lead'), field('Locations', inp('locations', p.locations.join('\n'), { area: true }), 'One on each line, such as Raleigh, NC'),
       field('Needs visa sponsorship, now or later?', sel('sponsorship', p.sponsorship, yn), 'Only used to flag jobs that rule it out'), field('US citizen?', sel('citizen', p.citizen, yn), 'Only used to flag citizens-only jobs')), h('label.c', (F.remote = h('input', { type: 'checkbox', checked: p.remote, onchange: () => { dirty = true; } })), 'Include remote jobs in the US')),
     h('section.panel.stack', h('h2', 'About this person'), h('div.grid2', field('Full name', inp('name', p.name)), field('Headline', inp('headline', p.headline), 'The line under the name on the resume'), field('Email', inp('email', p.email, { type: 'email' })), field('Phone', inp('phone', p.phone)), field('Home location', inp('location', p.location)), field('Links', inp('links', p.links.join('\n'), { area: true, rows: 2 }), 'One on each line'), field('Team size', inp('teamSize', p.teamSize, { type: 'number', min: 0 }), 'How many people they lead. Leave empty if none.'), field('Years of experience', inp('yearsExperience', p.yearsExperience, { type: 'number', min: 0, max: 60 }), 'Leave empty to count from the job dates')), field('Summary', inp('summary', p.summary, { area: true, rows: 5 })), field('Skills', inp('skills', p.skills.join(', '), { area: true, rows: 4 }), 'Separated by commas. Only list what they could talk about in an interview.')),

@@ -12,7 +12,7 @@ Accounts, resumes and applications are stored in the `data` folder on the comput
 
 ## How it works
 
-1. **Profile.** Add a PDF, Word or text resume, or a LinkedIn profile saved as PDF. Check what was read.
+1. **Profile.** Add a PDF, Word or text resume, or a LinkedIn profile saved as PDF. It fills in the profile at once, and a new profile is saved for you. Check what was read.
 2. **Search.** The app reads employers' own job boards: state and federal government, healthcare, product companies, insurers and any employer you add by its careers page. Every search says which places could not be read.
 3. **Score.** Each requirement is marked Yes, Partly, Not shown or Check, by keywords or by AI, with the resume line that proves it. *Fit* is the share of requirements shown. *Outlook* is a rough guide, not a probability.
 4. **Resume.** Three versions per job, a list of what changed, and a PDF that applicant tracking systems can read.

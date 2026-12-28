@@ -62,6 +62,13 @@ test('the key is checked, kept secret and used only for its owner', async () => 
   assert.equal((await me('DELETE', '/ai')).data.on, false); assert.equal((await me('POST', `${P}/jobs/${job}/check`, {})).status, 400);
 });
 
+test('a resume is read at once, and AI is asked only when wanted', async () => {
+  const { me } = await person('r@example.com'); await me('PUT', '/ai', { key: KEY, monthly: 5, auto: 0 });
+  const quick = (await me('POST', '/read-resume', { text: RESUME })).data; assert.equal(quick.ai, false); assert.equal(quick.profile.jobs.length, 2); assert.equal(claude.calls.length, 0);
+  const slow = (await me('POST', '/read-resume?ai=1', { text: RESUME })).data; assert.equal(claude.calls.length, 1); assert.equal(slow.ai, false); assert.ok(slow.note); assert.equal(slow.profile.jobs.length, 2, 'a failed AI reading still gives the draft');
+  assert.deepEqual(textToProfile('Pat Doe\nSkills\nCloud: Azure (AKS, Key Vault), Linux').skills, ['Azure', 'AKS', 'Key Vault', 'Linux']);
+});
+
 test('checking many jobs stops at the limit and when Claude refuses the account', async () => {
   const { me, P, add } = await person('c@example.com'); for (let i = 0; i < 6; i++) await add(` ${i}`); await me('PUT', '/ai', { key: KEY, monthly: 1, auto: 0 });
   claude.status = 400; claude.fail = 'Your credit balance is too low'; await me('POST', `${P}/check`, { count: 10 }); let c = await settle(me, `${P}/check`);

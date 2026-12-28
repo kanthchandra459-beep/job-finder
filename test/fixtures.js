@@ -72,7 +72,8 @@ export function fakeClaude(url, init) {
   if (u.includes('/v1/models/')) return reply({ type: 'model', id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6' });
   const body = JSON.parse(init.body); claude.calls.push({ key, body });
   if (claude.status !== 200) return reply({ type: 'error', error: { type: 'invalid_request_error', message: claude.fail } }, claude.status);
-  const text = body.messages[0].content.map((b) => b.text).join('\n'); const line = (re) => Number(text.match(new RegExp(`\\[(\\d+)\\] [^\\n]*${re}`))?.[1] ?? 999);
+  const text = [body.messages[0].content].flat().map((b) => b.text || '').join('\n'); const line = (re) => Number(text.match(new RegExp(`\\[(\\d+)\\] [^\\n]*${re}`))?.[1] ?? 999);
+  if (typeof body.messages[0].content === 'string') return reply({ id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-6', stop_reason: 'end_turn', content: [{ type: 'text', text: claude.resume || '{}' }], usage: { input_tokens: 1, output_tokens: 1 } });
   const answer = { role: 'same', requirements: [
     { quote: 'Lead a team of engineers who run Kubernetes and CI/CD', kind: 'duty', match: 'yes', proof: [line('Led a team of 5')], note: 'Leads five engineers.' },
     { quote: 'Strong Terraform and Kubernetes skills', kind: 'req', match: 'yes', proof: [line('Terraform modules'), line('12 services')], note: '' },

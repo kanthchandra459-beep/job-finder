@@ -100,7 +100,7 @@ const glue = (a, b) => (/\w-$/.test(a) ? a + b : `${a} ${b}`);
 function readSkills(lines, text) {
   const out = [];
   for (const l of unwrap(lines)) {
-    for (const part of l.replace(/^[^:]{2,45}:\s*/, '').split(/[,;|•·]| — /)) {
+    for (const part of l.replace(/^[^:]{2,45}:\s*/, '').replace(/[()]/g, ',').split(/[,;|•·]| — /)) {
       const x = part.trim().replace(/\.$/, '');
       if (x && x.length <= 48 && x.split(' ').length <= 6) out.push(x);
     }
