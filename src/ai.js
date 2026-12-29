@@ -47,7 +47,7 @@ async function ask(ai, schema, system, content) {
 const Read = z.object({
   name: z.string(), headline: z.string(), email: z.string(), phone: z.string(), location: z.string(), links: z.array(z.string()), summary: z.string(), skills: z.array(z.string()),
   jobs: z.array(z.object({ title: z.string(), company: z.string(), location: z.string(), start: z.string(), end: z.string(), bullets: z.array(z.string()) })),
-  awards: z.array(z.string()), certifications: z.array(z.string()), education: z.array(z.string()), teamSize: z.number().describe('Size of the team they lead, or 0 when it is not stated'),
+  projects: z.array(z.string()).describe('Projects and other work outside the job list, with one entry for each'), awards: z.array(z.string()), certifications: z.array(z.string()), education: z.array(z.string()), teamSize: z.number().describe('Size of the team they lead, or 0 when it is not stated'),
 });
 
 export async function readResume(ai, text) {
@@ -63,7 +63,7 @@ const Wording = z.object({
 });
 
 export async function wordResume(ai, p, job) {
-  const facts = { headline: p.headline, summary: p.summary, totalYears: totalYears(p), teamSize: p.teamSize || undefined, skills: p.skills, awards: p.awards, certifications: p.certifications, education: p.education, jobs: p.jobs.map((j, i) => ({ job: i, title: j.title, company: j.company, start: j.start, end: j.end, bullets: j.bullets.map((text, n) => ({ n, text })) })) };
+  const facts = { headline: p.headline, summary: p.summary, totalYears: totalYears(p), teamSize: p.teamSize || undefined, skills: p.skills, projects: p.projects, awards: p.awards, certifications: p.certifications, education: p.education, jobs: p.jobs.map((j, i) => ({ job: i, title: j.title, company: j.company, start: j.start, end: j.end, bullets: j.bullets.map((text, n) => ({ n, text })) })) };
   return ask(ai, Wording, `You tailor resumes. The person must be able to defend every word in an interview, so facts come only from <person>.
 
 Write two variations for the posting: "closest" puts the work nearest to the posting's requirements first, and "lead" puts leading people, ownership, delivery and recognition first. For each, write a summary of two to four sentences and the bullets for each job, strongest first: up to 7 for the newest job, 6, 4, then 2 for older ones.

@@ -1,5 +1,6 @@
 import express from 'express';
 import { randomInt } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, decoyHash, createSession, readSession, endSession, rateLimiter } from './auth.js';
 import { Profile, emptyProfile } from './profile.js';
@@ -16,6 +17,7 @@ import { buildVariants, applyAiWording, fingerprint } from './tailor.js';
 import { resumePdf } from './pdf.js';
 import { buildDashboard } from './dashboard.js';
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
 class Problem extends Error { constructor(status, message) { super(message); this.status = status; } }
 const need = (ok, status, message) => { if (!ok) throw new Problem(status, message); };
 // Ids are never reused, so nothing left from a deleted person can reach a new one.
@@ -24,13 +26,14 @@ const now = () => new Date().toISOString();
 const AFTER_APPROVAL = ['applied', 'interview', 'offer', 'rejected', 'withdrawn'];
 
 export function createApp(db) {
-  const app = express(); const searches = new Map(), checks = new Map();
+  const app = express(); const searches = new Map(), checks = new Map(), scores = new Map();
   if (process.env.TRUST_PROXY) app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
     res.set({ 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'", 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Opener-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', ...(process.env.SECURE_COOKIES ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}), 'Referrer-Policy': 'no-referrer' });
     next();
   });
+  app.get('/healthz', (req, res) => { db.prepare('SELECT 1').get(); res.json({ ok: true, version }); });
   app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -86,7 +89,7 @@ export function createApp(db) {
     for (const { id } of db.prepare('SELECT id FROM sources WHERE user_id = ?').all(req.user.id)) db.prepare('DELETE FROM jobs WHERE source = ?').run(`own-${id}`);
     db.prepare('DELETE FROM users WHERE id = ?').run(req.user.id); cookie(res, '', 0); res.json({ ok: true });
   });
-  const removeProfile = (id) => { searches.delete(id); if (checks.has(id)) checks.get(id).stop = true; checks.delete(id); db.prepare('DELETE FROM profiles WHERE id = ?').run(id); db.prepare('DELETE FROM jobs WHERE source = ?').run(`added-${id}`); };
+  const removeProfile = (id) => { searches.delete(id); scores.delete(id); if (checks.has(id)) checks.get(id).stop = true; checks.delete(id); db.prepare('DELETE FROM profiles WHERE id = ?').run(id); db.prepare('DELETE FROM jobs WHERE source = ?').run(`added-${id}`); };
 
   // ---------- People ----------
   const getProfile = (req) => {
@@ -106,7 +109,7 @@ export function createApp(db) {
 
   // ---------- AI ----------
   // An account's own key pays for its own use, up to its monthly limit. A key in the settings file is shared, with a daily limit.
-  const aiSettings = (userId) => db.prepare('SELECT * FROM ai_settings WHERE user_id = ?').get(userId);
+  const aiSettings = (userId) => { const r = db.prepare('SELECT * FROM ai_settings WHERE user_id = ?').get(userId); const key = r && db.vault.open(r.key); return key ? { ...r, key } : undefined; };
   const month = () => now().slice(0, 7);
   const spentBy = (userId) => db.prepare('SELECT usd FROM ai_spend WHERE user_id = ? AND month = ?').get(userId, month())?.usd || 0;
   function aiFor(userId) {
@@ -131,7 +134,7 @@ export function createApp(db) {
       need(/^sk-ant-[\w-]{20,300}$/.test(key) && !key.startsWith('sk-ant-admin'), 400, 'That does not look like a Claude API key. It starts with sk-ant-');
       try { await checkKey(key); } catch (e) { throw new Problem(400, e.message); }
     }
-    db.prepare('INSERT INTO ai_settings SELECT id, ?, ?, ? FROM users WHERE id = ? ON CONFLICT DO UPDATE SET key = excluded.key, monthly = excluded.monthly, auto = excluded.auto').run(key || old.key, monthly, auto, req.user.id);
+    db.prepare('INSERT INTO ai_settings SELECT id, ?, ?, ? FROM users WHERE id = ? ON CONFLICT DO UPDATE SET key = excluded.key, monthly = excluded.monthly, auto = excluded.auto').run(db.vault.seal(key || old.key), monthly, auto, req.user.id);
     res.json(aiView(req.user.id));
   });
   app.delete('/api/ai', (req, res) => { db.prepare('DELETE FROM ai_settings WHERE user_id = ?').run(req.user.id); res.json(aiView(req.user.id)); });
@@ -152,7 +155,7 @@ export function createApp(db) {
     one(jobs[0]).then(() => pool(jobs.slice(1), 3, one)).catch((e) => { console.error('AI check failed:', e); state.error = 'The AI check stopped early.'; }).finally(() => { state.running = false; });
   }
   // The most promising jobs that have no current answer. The title counts most, because the rules can miss skills in the text.
-  const toCheck = (p, n) => scoredJobs(p).filter((j) => !j.ai && j.outlook !== 'Ruled out' && !AFTER_APPROVAL.includes(j.status))
+  const toCheck = (p, n) => scoredJobs(p).filter((j) => !j.ai && !j.closed && j.outlook !== 'Ruled out' && !AFTER_APPROVAL.includes(j.status))
     .sort((a, b) => (0.6 * b.rel + 0.004 * (b.fit ?? 40)) - (0.6 * a.rel + 0.004 * (a.fit ?? 40))).slice(0, n).map((j) => getJob(p, j.id));
 
   app.post('/api/read-resume', express.raw({ type: 'application/octet-stream', limit: '8mb' }), async (req, res) => {
@@ -201,21 +204,26 @@ export function createApp(db) {
   app.get('/api/profiles/:pid/search', (req, res) => res.json(searches.get(getProfile(req).id) || { running: false }));
 
   // ---------- Jobs ----------
+  const isClosed = (p, jid) => Boolean(db.prepare('SELECT closed FROM matches WHERE profile_id = ? AND job_id = ?').get(p.id, jid)?.closed);
   const getJob = (p, jid) => { const r = db.prepare('SELECT j.data FROM jobs j JOIN matches m ON m.job_id = j.id WHERE m.profile_id = ? AND j.id = ?').get(p.id, jid); need(r, 404, 'That job was not found.'); return JSON.parse(r.data); };
   const scoredJobs = (p) => {
-    const rows = db.prepare('SELECT j.data, a.status, g.hash, g.data judged FROM matches m JOIN jobs j ON j.id = m.job_id LEFT JOIN judgements g ON g.job_id = j.id AND g.profile_id = m.profile_id LEFT JOIN applications a ON a.job_id = j.id AND a.profile_id = m.profile_id WHERE m.profile_id = ? AND m.hidden = 0 ORDER BY m.seen DESC LIMIT 600').all(p.id);
+    const rows = db.prepare('SELECT j.data, j.fetched, m.closed, a.status, g.hash, g.at, g.data judged FROM matches m JOIN jobs j ON j.id = m.job_id LEFT JOIN judgements g ON g.job_id = j.id AND g.profile_id = m.profile_id LEFT JOIN applications a ON a.job_id = j.id AND a.profile_id = m.profile_id WHERE m.profile_id = ? AND m.hidden = 0 ORDER BY m.seen DESC LIMIT 600').all(p.id);
     const order = { Good: 3, Fair: 2, Low: 1, Unknown: 0, 'Ruled out': -1 };
-    return rows.map(({ data, status, ...g }) => { const j = JSON.parse(data); const s = scoreJob(j, p, current(g, p, j)); return { id: j.id, ai: s.ai, title: j.title, employer: j.employer, sector: j.sector, rel: titleRelevance(j.title, p.targetRoles), location: j.location, remote: j.remote, posted: j.posted, pay: j.pay, fit: s.fit, outlook: s.outlook, missing: s.skills.missing, status }; })
+    // Scoring reads every posting, so results are kept until the profile, the posting, the AI answer or the day changes.
+    const key = JSON.stringify([now().slice(0, 10), p]); let kept = scores.get(p.id);
+    if (kept?.key !== key) { if (scores.size > 50) scores.clear(); kept = { key, jobs: new Map() }; scores.set(p.id, kept); }
+    const score = ({ data, fetched, status, closed, ...g }) => { const j = JSON.parse(data); const s = scoreJob(j, p, current(g, p, j)); return { id: j.id, ai: s.ai, title: j.title, employer: j.employer, sector: j.sector, rel: titleRelevance(j.title, p.targetRoles), location: j.location, remote: j.remote, posted: j.posted, pay: j.pay, fit: s.fit, outlook: s.outlook, missing: s.skills.missing }; };
+    return rows.map((r) => { const at = `${r.fetched} ${r.at || ''}`; const id = JSON.parse(r.data).id; let old = kept.jobs.get(id); if (old?.at !== at) { old = { at, row: score(r) }; kept.jobs.set(id, old); } return { ...old.row, status: r.status, closed: Boolean(r.closed) }; })
       .sort((a, b) => order[b.outlook] - order[a.outlook] || (b.fit ?? -1) * (0.5 + b.rel / 2) - (a.fit ?? -1) * (0.5 + a.rel / 2));
   };
-  const listApps = (p) => db.prepare('SELECT a.id, a.status, a.updated, j.data FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.profile_id = ? ORDER BY a.updated DESC').all(p.id).map((r) => { const j = JSON.parse(r.data); return { id: r.id, status: r.status, updated: r.updated, jobId: j.id, title: j.title, employer: j.employer, location: j.location }; });
+  const listApps = (p) => db.prepare('SELECT a.id, a.status, a.updated, j.data, m.closed FROM applications a JOIN jobs j ON j.id = a.job_id LEFT JOIN matches m ON m.job_id = j.id AND m.profile_id = a.profile_id WHERE a.profile_id = ? ORDER BY a.updated DESC').all(p.id).map((r) => { const j = JSON.parse(r.data); return { id: r.id, status: r.status, updated: r.updated, jobId: j.id, title: j.title, employer: j.employer, location: j.location, closed: Boolean(r.closed) }; });
   app.get('/api/profiles/:pid/jobs', (req, res) => res.json(scoredJobs(getProfile(req)).map(({ missing, ...j }) => j)));
   app.get('/api/profiles/:pid/dashboard', (req, res) => {
     const p = getProfile(req); const last = db.prepare("SELECT MAX(m.seen) t FROM matches m JOIN jobs j ON j.id = m.job_id WHERE m.profile_id = ? AND j.source NOT LIKE 'added-%'").get(p.id).t;
     const finished = searches.get(p.id)?.finished; const at = Math.max(last || 0, finished ? Date.parse(finished) : 0);
     res.json(buildDashboard(p, scoredJobs(p), listApps(p), at ? new Date(at).toISOString() : null));
   });
-  app.get('/api/profiles/:pid/jobs/:jid', (req, res) => { const p = getProfile(req); const job = getJob(p, req.params.jid); const a = db.prepare('SELECT id, status FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); const g = db.prepare('SELECT hash, data judged FROM judgements WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); const judged = current(g, p, job); res.json({ job, score: scoreJob(job, p, judged), outdated: Boolean(g) && !judged, application: a || null }); });
+  app.get('/api/profiles/:pid/jobs/:jid', (req, res) => { const p = getProfile(req); const job = getJob(p, req.params.jid); const a = db.prepare('SELECT id, status FROM applications WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); const g = db.prepare('SELECT hash, data judged FROM judgements WHERE profile_id = ? AND job_id = ?').get(p.id, job.id); const judged = current(g, p, job); res.json({ job, score: scoreJob(job, p, judged), outdated: Boolean(g) && !judged, closed: isClosed(p, job.id), application: a || null }); });
   const readyForAi = (req, p) => { need(aiFor(req.user.id), 400, 'Add a Claude API key on the AI page first.'); need(p.jobs.length || p.skills.length, 400, 'Add a resume to the profile first.'); };
   app.post('/api/profiles/:pid/jobs/:jid/check', async (req, res) => {
     const p = getProfile(req); const job = getJob(p, req.params.jid); readyForAi(req, p); need(aiAllowed(req.user.id), 429, `${LIMIT}. You can change it on the AI page.`);
@@ -240,7 +248,7 @@ export function createApp(db) {
     }
     // Added jobs belong to this person alone, so nobody can change a posting that others see.
     const id = saveJob(db, `added-${p.id}`, { ...job, employer: job.employer || new URL(url).hostname, sector: 'Added by you', source: 'added' });
-    db.prepare('INSERT INTO matches (profile_id, job_id, seen) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET hidden = 0, seen = excluded.seen').run(p.id, id, Date.now()); res.json({ id });
+    db.prepare('INSERT INTO matches (profile_id, job_id, seen) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET hidden = 0, closed = 0, seen = excluded.seen').run(p.id, id, Date.now()); res.json({ id });
   });
 
   // ---------- Resumes and applications ----------
@@ -249,7 +257,7 @@ export function createApp(db) {
     return { p, a, job: getJob(p, a.job_id), variants: JSON.parse(a.variants) };
   };
   const stillApproved = ({ p, a, job, variants }) => Boolean(a.approved_hash) && fingerprint(p, variants.find((v) => v.key === a.chosen), job) === a.approved_hash;
-  const view = (x) => { const approved = stillApproved(x); return { id: x.a.id, status: x.a.status, chosen: x.a.chosen, approved, lapsed: Boolean(x.a.approved_hash) && !approved && x.a.status === 'approved', approvedAt: x.a.approved_at, history: JSON.parse(x.a.history), variants: x.variants, job: x.job }; };
+  const view = (x) => { const approved = stillApproved(x); return { id: x.a.id, status: x.a.status, chosen: x.a.chosen, approved, lapsed: Boolean(x.a.approved_hash) && !approved && x.a.status === 'approved', approvedAt: x.a.approved_at, history: JSON.parse(x.a.history), variants: x.variants, job: x.job, closed: isClosed(x.p, x.job.id) }; };
   const log = (a, what) => JSON.stringify([...JSON.parse(a.history), { at: now(), what }]);
 
   app.post('/api/profiles/:pid/jobs/:jid/tailor', async (req, res) => {

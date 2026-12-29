@@ -35,11 +35,17 @@ Claude lists the requirements in a posting and judges each by meaning. The app t
 
 Claude also reads resumes and rewords lines. A rewrite that adds a number, skill or name the profile does not have is refused.
 
-Profile and posting text is sent to Anthropic. The default model, Claude Opus 5.6, needs 30-day data retention. The key is stored unencrypted in the `data` folder, is never shown again and is left out of the data download.
+Profile and posting text is sent to Anthropic. The default model, Claude Opus 5.6, needs 30-day data retention. The key is encrypted with `data/secret.key` (or `SECRET_KEY`), is never shown again and is left out of the data download. Anyone with the whole `data` folder can unlock it.
 
 ## Forgotten password
 
 On the computer that runs the app, open a terminal in its folder and run `npm run reset-password -- you@example.com`. It prints a new password.
+
+## Backups
+
+The app saves a copy of its database once a day while it runs, in `data/backups`, and keeps the last seven. To go back to one, close the app and run `npm run restore-backup -- 2026-12-29` with the day you want. The replaced database is kept in `data`. These copies are on the same disk, so copy the `data` folder somewhere else now and then too.
+
+Problems are written to `data/errors.log`.
 
 ## Updating
 
@@ -47,11 +53,11 @@ Close the app, replace everything except the `data` folder and `.env`, delete `n
 
 ## Security
 
-Passwords are hashed with scrypt, sessions are HttpOnly cookies, accounts can't see each other, and careers pages can't point the app at a private network. Resume files are read in a separate thread with time and memory limits. The database in `data` is not encrypted, so protect the computer it is on.
+Passwords are hashed with scrypt, sessions are HttpOnly cookies, accounts can't see each other, and careers pages can't point the app at a private network. Resume files are read in a separate thread with time and memory limits. Apart from AI keys, the database in `data` is not encrypted, so protect the computer it is on.
 
 ## Hosting it for other people
 
-The `Dockerfile` runs it on any container host. Serve it over HTTPS, keep `/app/data` on a disk that lasts, and set `SIGNUP_CODE` if only invited people should join. Before opening it to the public, add password reset by email, backups, encryption and a privacy notice: it holds people's resumes and API keys.
+The `Dockerfile` runs it on any container host. Serve it over HTTPS, keep `/app/data` on a disk that lasts, set `SECRET_KEY`, use `/healthz` as the health check, and set `SIGNUP_CODE` if only invited people should join. Before opening it to the public, add password reset by email, backups on another machine, disk encryption and a privacy notice: it holds people's resumes and API keys.
 
 ## Limits
 

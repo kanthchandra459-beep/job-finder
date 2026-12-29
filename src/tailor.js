@@ -2,7 +2,7 @@
 // choose and order what is already there, and AI wording is checked line by line.
 import { createHash } from 'node:crypto';
 import { findSkills, hasSkill } from './skills.js';
-import { profileText, profileSkills, scoreJob, totalYears } from './match.js';
+import { profileText, profileSkills, scoreJob, statesIn, totalYears } from './match.js';
 import { words } from './text.js';
 
 const LEADS = /\b(led|lead|manag\w+|mentor\w*|supervis\w+|direct(?:ed|ing)|own(?:ed|s)?|oversaw|hir(?:ed|ing)|coach\w*|team|stakeholder\w*|budget\w*|vendor\w*|deliver(?:y|ed)|governance)\b/gi;
@@ -13,6 +13,30 @@ export const VARIANTS = [
   { key: 'lead', name: 'Leadership first', use: 'For lead, manager and delivery roles. People, ownership and awards come first.' },
   { key: 'full', name: 'Full detail', use: 'Keeps every line. For government forms and employers who want complete history.' },
 ];
+
+// ---------- Lines that work against this job ----------
+const MANAGES = /\b(manager|management|director|head of|vp|vice president|leadership)\b/i; const DOES = /\b(engineer|architect|developer|administrator|analyst|sre|specialist|consultant|technician|nurse|accountant)\b/i;
+const managerJob = (title) => /\b(manager|director|head|vp|vice president|chief|supervisor)\b/i.test(title);
+const AIM = /\b(seeking|targeting|aspiring|pursuing|positioned (?:to|for)|looking (?:for|to)|ready to (?:lead|step)|open to|transition(?:ing)? (?:in)?to|next role)\b/i;
+const sentences = (t) => (t.match(/[^.!?]+(?:\.(?=\S)[^.!?]*)*[.!?]*\s*/g) || []).map((s) => s.trim()).filter(Boolean);
+const PLACE = /\b(?:based|located|living|residing) (?:in|at)\b/i;
+function clash(line, job) {
+  if (AIM.test(line) && MANAGES.test(line) && !managerJob(job.title)) return 'It says the aim is a management role, and this job is not one.';
+  if (AIM.test(line) && !MANAGES.test(line) && DOES.test(line) && managerJob(job.title)) return 'It says the aim is a hands-on role, and this job is a management one.';
+  if (PLACE.test(line)) {
+    const mine = statesIn(line), theirs = statesIn(job.location || '');
+    if (theirs.length ? !mine.some((s) => theirs.includes(s)) : !mine.length) return `It gives a location, and the job says ${job.location || 'nothing about where it is'}.`;
+  }
+  return '';
+}
+// A management headline on an engineer's application, or the other way round, gives way to a title the person has held.
+function headlineFor(p, job) {
+  const own = p.headline || p.jobs[0]?.title || ''; const lead = own.split(/[|,•]/)[0]; const wantsManager = managerJob(job.title);
+  if (wantsManager ? managerJob(lead) || !DOES.test(lead) : !managerJob(lead)) return own;
+  const held = p.jobs.slice(0, 3).flatMap((j) => j.title.split(/\s[—–|-]\s|[,|]/)).map((t) => t.trim()).filter(Boolean);
+  return held.find((t) => (wantsManager ? managerJob(t) : DOES.test(t) && !managerJob(t))) || own;
+}
+const SOFT = /\b(mentor\w*|coach\w*|communicat\w*|leadership|team\w*|onboarding|ramp-up|capability|stakeholder\w*|collaborat\w*|hiring|interpersonal|problem.solving|performance)\b/i;
 
 const contentWords = (t) => new Set(words(t).filter((w) => w.length > 3 && !STOP.has(w)));
 
@@ -33,22 +57,25 @@ export function buildVariants(p, job) {
       for (const b of keep) for (const s of wanted) if (hasSkill(b.text, s)) covered.add(s);
       return { title: j.title, company: j.company, location: j.location, start: j.start, end: j.end, bullets: keep.map(({ text, src }) => ({ text, src })) };
     });
-    const skillRank = (s) => wanted.filter((w) => hasSkill(s, w)).length;
+    // Skills the posting names come first, then technical ones the work history backs up.
+    const worked = p.jobs.flatMap((j) => [j.title, ...j.bullets]).join('\n'); const inWork = new Set(findSkills(worked));
+    const skillRank = (s) => 10 * wanted.filter((w) => hasSkill(s, w)).length + (v.key !== 'lead' && SOFT.test(s) ? 0 : findSkills(s).some((x) => inWork.has(x)) ? 3 : findSkills(s).length ? 2 : 1);
     const skills = p.skills.map((s, i) => ({ s, i, r: skillRank(s) })).sort((a, b) => b.r - a.r || a.i - b.i).map((x) => x.s);
     const r = {
-      ...v, headline: p.headline || p.jobs[0]?.title || '', summary: summarize(p, score, rank, v.key),
-      skills: skills.slice(0, v.key === 'full' ? 150 : 32), jobs,
+      ...v, headline: v.key === 'full' ? p.headline || p.jobs[0]?.title || '' : headlineFor(p, job), summary: summarize(p, score, rank, v.key, job),
+      skills: skills.slice(0, v.key === 'full' ? 150 : 32), jobs, projects: v.key === 'full' ? p.projects : [...p.projects].sort((a, b) => rank(b) - rank(a)).slice(0, 4),
       awards: [...p.awards].sort((a, b) => rank(b) - rank(a)), awardsFirst: v.key === 'lead' && p.awards.length > 0,
       certifications: p.certifications, education: p.education, rejected: [],
     };
-    return finish(r, p, score);
+    return finish(r, p, score, job);
   });
 }
 
-function summarize(p, score, rank, key) {
+function summarize(p, score, rank, key, job) {
   const lead = p.teamSize && !new RegExp(`team of ${p.teamSize}\\b`, 'i').test(p.summary) ? ` Leads a team of ${p.teamSize}.` : '';
   if (p.summary) {
-    const parts = p.summary.match(/[^.!?]+(?:\.(?=\S)[^.!?]*)*[.!?]*\s*/g).map((s) => s.trim()).filter(Boolean);
+    const all = sentences(p.summary); const fits = key === 'full' ? all : all.filter((s) => !clash(s, job)); const parts = fits.length ? fits : all;
+    if (parts.length < all.length && parts.length < 3) return parts.join(' ') + lead;
     if (key === 'full' || parts.length < 3) return p.summary + (key === 'full' ? '' : lead);
     return [parts[0], ...parts.slice(1).sort((a, b) => rank(b) - rank(a)).slice(0, 3)].join(' ') + lead;
   }
@@ -57,11 +84,12 @@ function summarize(p, score, rank, key) {
   return `${p.jobs[0].title}${years ? ` with ${years} years of experience` : ''}${top.length ? `, including ${top.length > 1 ? `${top.slice(0, -1).join(', ')} and ${top.at(-1)}` : top[0]}` : ''}.${lead}`;
 }
 
-export const resumeText = (r) => [r.headline, r.summary, r.skills.join(', '), ...r.jobs.flatMap((j) => [j.title, j.company, ...j.bullets.map((b) => b.text)]), ...r.awards, ...r.certifications, ...r.education].join('\n');
+export const resumeText = (r) => [r.headline, r.summary, r.skills.join(', '), ...r.jobs.flatMap((j) => [j.title, j.company, ...j.bullets.map((b) => b.text)]), ...(r.projects || []), ...r.awards, ...r.certifications, ...r.education].join('\n');
 
-function finish(r, p, score) {
+function finish(r, p, score, job) {
   const text = resumeText(r);
   r.coverage = { wanted: score.skills.wanted.length, shown: score.skills.wanted.filter((s) => hasSkill(text, s)), missing: score.skills.missing };
+  r.warnings = sentences(r.summary).map((text) => ({ text, why: clash(text, job) })).filter((w) => w.why);
   r.changes = compare(p, r);
   return r;
 }
@@ -85,6 +113,7 @@ export function compare(p, r) {
     });
     j.bullets.forEach((b, i) => { if (!used.has(`${ji}.${i}`)) out.push({ part, kind: 'removed', before: b }); });
   });
+  const gone = p.projects.filter((x) => !r.projects.includes(x)); if (gone.length) out.push({ part: 'Projects', kind: 'removed', before: gone.join('\n') });
   if (r.awardsFirst) out.push({ part: 'Awards', kind: 'moved', note: 'Moved above work history' });
   return out;
 }
@@ -121,7 +150,7 @@ export function applyAiWording(p, job, base, ai) {
       return { ...j, bullets };
     });
     r.ai = true;
-    return finish(r, p, score);
+    return finish(r, p, score, job);
   });
 }
 

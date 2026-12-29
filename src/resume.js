@@ -1,6 +1,7 @@
 // Reads a resume file into a profile. The result is a first draft that the person checks.
 import { Worker } from 'node:worker_threads';
 import { findSkills } from './skills.js';
+import { statesIn } from './match.js';
 import { emptyProfile, Profile } from './profile.js';
 
 // The unpacked size a Word file declares, so one that would fill the memory is refused.
@@ -34,7 +35,7 @@ const SECTIONS = [
   ['jobs', /^(professional |work |career |relevant |employment )*(experience|history|employment)( details| history)?$/i],
   ['skills', /skills|competenc|technical breadth|technolog|areas of expertise|core strengths|^expertise$|tools/i],
   ['awards', /award|honou?r|recognition|achievement|accomplishment/i],
-  ['certifications', /certificat|licen[sc]/i], ['education', /education|academic/i], ['other', /projects|publications|volunteer|languages|interests|references|additional/i],
+  ['certifications', /certificat|licen[sc]/i], ['education', /education|academic/i], ['projects', /projects|publications|volunteer|portfolio/i], ['other', /languages|interests|references|additional/i],
 ];
 const MON = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
 const DATE = `(?:${MON}[ ,']*(?:19|20)\\d\\d|\\d{1,2}/(?:19|20)\\d\\d|(?:19|20)\\d\\d)`;
@@ -54,20 +55,23 @@ export function textToProfile(text) {
     const bare = l.replace(/[:_]+$/, '').trim();
     const head = !BULLET.test(l) && bare.length < 55 && !/[|@,.]/.test(bare) && !RANGE.test(bare) && bare.split(/\s+/).length <= 6
       && (bare === bare.toUpperCase() || l.endsWith(':') || bare.split(' ').length <= 3) && SECTIONS.find(([, re]) => re.test(bare));
-    if (head) { at = head[0]; blocks[at] ||= []; } else blocks[at].push(l);
+    // A heading in capitals that isn't known, such as "AI INNOVATION", starts a section of its own.
+    const named = !head && at !== 'top' && at !== 'jobs' && !BULLET.test(l) && bare.length > 12 && bare.length < 55 && /^[A-Z][A-Za-z &/-]+$/.test(bare) && /[A-Z]{4,} |[A-Z] [A-Z]{4,}/.test(bare) && bare.replace(/[^A-Z]/g, '').length > 0.7 * bare.replace(/[^A-Za-z]/g, '').length;
+    if (head) { at = head[0]; blocks[at] ||= []; } else if (named) { at = 'projects'; blocks[at] ||= []; } else blocks[at].push(l);
   }
   const contact = (l) => l.includes('@') || /linkedin|github|https?:/i.test(l) || /\d{3}[ .)-]*\d{3}[ .-]*\d{4}/.test(l);
   const top = blocks.top;
   p.name = (top[0] || '').split(/ {3,}|\|/)[0].trim().slice(0, 100);
   if (p.name && p.name === p.name.toUpperCase()) p.name = p.name.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (c) => c.toUpperCase());
-  p.location = top.slice(0, 8).join(' | ').split(/[|•·]| {3,}/).map((x) => x.trim()).find((x) => /^[A-Z][A-Za-z. ]+, *[A-Z][A-Za-z ]+(?: \d{5})?$/.test(x)) || '';
+  p.location = top.slice(0, 8).join(' | ').split(/[|•·]| {3,}/).map((x) => x.trim()).find((x) => /^[A-Z][A-Za-z. ]+, *[A-Z][A-Za-z ]+(?: \d{5})?(?:, *[A-Z][A-Za-z. ]+)?$/.test(x)) || '';
   p.headline = top.slice(1).filter((l) => !contact(l) && l !== p.location).slice(0, 2).join(' ').slice(0, 240);
   p.summary = unwrap(blocks.summary || []).join(' ').slice(0, 3900);
   p.skills = readSkills(blocks.skills || [], text);
   p.jobs = readJobs(blocks.jobs || []);
+  p.projects = unwrap(blocks.projects || []).map((x) => x.slice(0, 890));
   p.awards = unwrap(blocks.awards || []).map((x) => x.slice(0, 590));
   // These two often share one heading, so each line is placed by what it says.
-  for (const l of [...(blocks.certifications || []), ...(blocks.education || [])]) {
+  for (const l of [...(blocks.certifications || []), ...(blocks.education || [])].flatMap((x) => x.replace(BULLET, '').split(/\s+[•▪●·|]\s+(?=[A-Z])/))) {
     const x = l.replace(BULLET, '').replace(/^(education|certifications?|licen[sc]es?)\s*:\s*/i, '').trim().slice(0, 290); if (!x) continue;
     const isDegree = /\b(bachelor|master|associate of|doctor|ph\.?d|b\.?tech|m\.?tech|b\.?s\.?|m\.?s\.?|b\.?a\.?|b\.?e\.?|mba|diploma|university|college|gpa)\b/i.test(x);
     p[isDegree ? 'education' : 'certifications'].push(x);
@@ -75,12 +79,12 @@ export function textToProfile(text) {
   if (!p.jobs.length && RANGE.test(text)) p.jobs = readJobs(lines);
   const parts = (p.jobs[0]?.title || '').split(/[,|–—]| - /).map((x) => x.trim()).filter(Boolean);
   p.targetRoles = parts.sort((a, b) => ROLE.test(b) - ROLE.test(a) || b.split(' ').length - a.split(' ').length).slice(0, 1);
-  if (p.location) p.locations = [p.location.replace(/ \d{5}$/, '')];
+  if (statesIn(p.location).length) p.locations = [p.location.replace(/ \d{5}$/, '')];
   const team = text.match(/\bteam of (?:about |over |around )?(\d{1,4})\b/i) || text.match(/\b(\d{1,4})\+? direct reports/i);
   if (team) p.teamSize = Number(team[1]);
   // A messy file must still give a draft, so anything past the profile's limits is cut.
   const cut = (list, len, n) => list.map((x) => x.slice(0, len).trim()).slice(0, n);
-  Object.assign(p, { headline: p.headline.slice(0, 240), email: p.email.slice(0, 200), location: p.location.slice(0, 120), links: cut(p.links, 290, 5), awards: cut(p.awards, 590, 40), certifications: cut(p.certifications, 290, 40), education: cut(p.education, 290, 20), targetRoles: cut(p.targetRoles, 110, 10), locations: cut(p.locations, 110, 10) });
+  Object.assign(p, { headline: p.headline.slice(0, 240), email: p.email.slice(0, 200), location: p.location.slice(0, 120), links: cut(p.links, 290, 5), awards: cut(p.awards, 590, 40), projects: cut(p.projects, 890, 30), certifications: cut(p.certifications, 290, 40), education: cut(p.education, 290, 20), targetRoles: cut(p.targetRoles, 110, 10), locations: cut(p.locations, 110, 10) });
   p.jobs = p.jobs.slice(0, 30).map((j) => ({ ...j, title: j.title.slice(0, 190), company: j.company.slice(0, 190), location: j.location.slice(0, 140), bullets: cut(j.bullets, 1490, 40) }));
   return Profile.parse(p);
 }

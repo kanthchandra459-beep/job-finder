@@ -1,5 +1,6 @@
 // Public job feeds that employers' own careers pages run on. Each entry has:
 //   match(text)  finds a board address in a web address or page and returns its settings
+//   full         list() returns every opening, so a job that is missing from it has closed
 //   list(cfg, query) returns jobs; a job without a description is completed by detail()
 import { fetchJson } from '../net.js';
 import { htmlToText } from '../text.js';
@@ -14,7 +15,7 @@ const slug = (m) => (m && !RESERVED.has(m[1].toLowerCase()) ? { slug: m[1] } : n
 
 export const boards = {
   greenhouse: {
-    label: 'Greenhouse',
+    label: 'Greenhouse', full: true,
     match: (t) => slug(t.match(/greenhouse\.io\/embed\/job_(?:board|app)(?:\/js)?\?(?:[^"'\s?]{0,300}?&(?:amp;)?)?for=([\w-]+)/i)
       || t.match(/boards-api\.greenhouse\.io\/v1\/boards\/([\w-]+)/i)
       || t.match(/(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io\/([\w-]+)/i)),
@@ -28,7 +29,7 @@ export const boards = {
     },
   },
   lever: {
-    label: 'Lever',
+    label: 'Lever', full: true,
     match: (t) => slug(t.match(/jobs\.lever\.co\/([\w.-]+)/i)),
     url: (c) => `https://jobs.lever.co/${c.slug}`,
     async list(c) {
@@ -43,7 +44,7 @@ export const boards = {
     },
   },
   ashby: {
-    label: 'Ashby',
+    label: 'Ashby', full: true,
     match: (t) => slug(t.match(/jobs\.ashbyhq\.com\/([\w.%-]+)/i)),
     url: (c) => `https://jobs.ashbyhq.com/${c.slug}`,
     async list(c) {

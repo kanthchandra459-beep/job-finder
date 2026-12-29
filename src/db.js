@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { openVault } from './vault.js';
 
 export function openDb(dir = process.env.DATA_DIR || './data') {
   if (dir !== ':memory:') mkdirSync(dir, { recursive: true });
@@ -8,6 +9,8 @@ export function openDb(dir = process.env.DATA_DIR || './data') {
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, pass TEXT NOT NULL, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (
@@ -42,5 +45,11 @@ export function openDb(dir = process.env.DATA_DIR || './data') {
       job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
       hash TEXT NOT NULL, data TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (profile_id, job_id));
   `);
+  // Changes to databases made by earlier versions.
+  if (!db.prepare('PRAGMA table_info(matches)').all().some((c) => c.name === 'closed')) db.exec('ALTER TABLE matches ADD COLUMN closed INTEGER NOT NULL DEFAULT 0');
+  db.vault = openVault(dir);
+  const open = db.prepare("SELECT user_id, key FROM ai_settings WHERE key LIKE 'sk-ant-%'").all();
+  for (const r of open) db.prepare('UPDATE ai_settings SET key = ? WHERE user_id = ?').run(db.vault.seal(r.key), r.user_id);
+  if (open.length) db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)'); // leaves no readable copy behind
   return db;
 }

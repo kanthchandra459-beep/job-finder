@@ -43,10 +43,14 @@ const GENERIC = new Set(['engineer', 'engineering', 'manager', 'management', 'sp
 const FAMILIES = [
   ['devops', 'sre', 'reliability', 'platform', 'cloud', 'infrastructure', 'devsecops', 'kubernetes', 'azure', 'aws', 'release'],
   ['delivery', 'program', 'project', 'scrum'], ['software', 'backend', 'fullstack', 'frontend', 'application', 'web'],
-  ['data', 'analytics', 'etl', 'bi', 'warehouse'], ['nurse', 'rn', 'nursing', 'clinical', 'lpn'], ['accountant', 'accounting', 'bookkeeper', 'payable', 'receivable', 'finance'],
-  ['security', 'cybersecurity', 'infosec'], ['hr', 'recruiter', 'talent', 'people'], ['teacher', 'instructor', 'educator'], ['marketing', 'content', 'brand'], ['qa', 'test', 'quality', 'sdet'],
+  ['data', 'analytics', 'etl', 'bi', 'warehouse'], ['ml', 'machine'], ['ai', 'mlops'], ['product'], ['hardware', 'mechanical', 'electrical', 'firmware', 'embedded'], ['design', 'designer', 'ux', 'ui'], ['ios', 'android', 'mobile'], ['scientist', 'science', 'research'], ['learning', 'training', 'education'],
+  ['sales', 'account', 'partner', 'partners', 'partnership', 'partnerships', 'adoption', 'presales'], ['counsel', 'legal', 'attorney', 'paralegal', 'compliance'], ['nurse', 'rn', 'nursing', 'clinical', 'lpn'], ['accountant', 'accounting', 'bookkeeper', 'payable', 'receivable', 'finance', 'tax'],
+  ['security', 'cybersecurity', 'infosec'], ['hr', 'recruiter', 'talent', 'people'], ['teacher', 'instructor', 'educator'], ['marketing', 'content', 'brand', 'martech', 'strategist'], ['qa', 'test', 'quality', 'sdet'],
 ];
-const titleWords = (t) => [...new Set(words(t.replace(/full[ -]stack/gi, 'fullstack').replace(/dev ops/gi, 'devops')))].filter((w) => !LEVEL.has(w));
+const field = (w) => FAMILIES.findIndex((f) => f.includes(w));
+const NEAR = new Set(['software', 'ai']); // fields that share a lot of work with most technical roles
+const titleWords = (t) => [...new Set(words(t.replace(/full[ -]stack/gi, 'fullstack')
+  .replace(/dev ops/gi, 'devops').replace(/information release|release of information/gi, 'records')))].filter((w) => !LEVEL.has(w));
 
 // What to type into a job board: the subject of each role finds more than its full title.
 export function searchTerms(roles) {
@@ -57,6 +61,8 @@ export function searchTerms(roles) {
 export function titleRelevance(title, roles) {
   if (/\bintern(ship)?\b/i.test(title) && !roles.some((r) => /\bintern/i.test(r))) return 0;
   const have = titleWords(title); let best = 0;
+  // The part before the first comma, dash or bracket says what the job is: "Android Engineer, Cloud" is Android work.
+  const head = titleWords(title.split(/[,(|:]| [-–—] /)[0]); const says = (list) => list.filter((w) => field(w) >= 0); const main = says(head).length ? head : have;
   for (const role of roles) {
     const want = titleWords(role); if (!want.length) continue;
     const subject = want.filter((w) => !GENERIC.has(w)); const kind = want.filter((w) => GENERIC.has(w));
@@ -64,9 +70,9 @@ export function titleRelevance(title, roles) {
     const s = subject.length ? subject.reduce((n, w) => n + hit(w), 0) / subject.length : null;
     const k = kind.length ? kind.filter((w) => have.includes(w)).length / kind.length : 1;
     if (s === 0) continue; // sharing only "engineer" or "manager" is not a match
-    const field = (w) => FAMILIES.findIndex((f) => f.includes(w)); const mine = want.map(field);
-    const other = have.some((w) => field(w) >= 0 && !mine.includes(field(w))) || have.includes('product') !== want.includes('product'); // such as "Data Lead, Cloud"
-    best = Math.max(best, (s === null ? k : 0.75 * s + 0.25 * k) * (other && s !== 1 ? 0.7 : 1));
+    const mine = want.map(field); const others = says(main).map(field).filter((f) => !mine.includes(f));
+    const factor = !others.length ? 1 : others.every((f) => NEAR.has(FAMILIES[f][0])) ? 0.7 : 0.55;
+    best = Math.max(best, (s === null ? k : 0.75 * s + 0.25 * k) * factor);
   }
   return best;
 }
@@ -95,7 +101,7 @@ export function evidenceLines(p) {
     ...(p.skills.length ? [{ text: p.skills.join(', '), from: 'Skills list' }] : []),
     ...(p.summary ? [{ text: p.summary, from: 'Summary' }] : []),
     ...p.jobs.flatMap((j) => [{ text: j.title, from: j.company, job: j }, ...j.bullets.map((b) => ({ text: b, from: j.company, job: j }))]),
-    ...p.awards.map((t) => ({ text: t, from: 'Awards' })), ...p.certifications.map((t) => ({ text: t, from: 'Certifications' })), ...p.education.map((t) => ({ text: t, from: 'Education' })),
+    ...(p.projects || []).map((t) => ({ text: t, from: 'Projects' })), ...p.awards.map((t) => ({ text: t, from: 'Awards' })), ...p.certifications.map((t) => ({ text: t, from: 'Certifications' })), ...p.education.map((t) => ({ text: t, from: 'Education' })),
     ...(p.teamSize ? [{ text: `Leads a team of ${p.teamSize}`, from: 'Profile', lead: true }] : []),
   ];
 }
@@ -105,8 +111,8 @@ export const profileSkills = (p) => { const s = shownSkills(profileText(p)); if 
 // ---------- The posting ----------
 const HEAD = [
   ['pref', /prefer|nice to have|bonus|desired|plus(es)?$|ideal(ly)?\b|extra credit/i],
-  ['skip', /benefit|perks|we offer|what you.?ll get|about (us|the company|our)|equal (opportunity|employment)|compensation|salary|pay range|how to apply|our (values|culture|commitment)|why (join|work)|who we are|privacy|accommodation|disclaimer|diversity|eeo/i],
-  ['req', /require|qualif|must have|you have|you.?ll (need|bring)|what you bring|who you are|skills|experience|education|knowledge|looking for|competenc|credential|minimum/i],
+  ['skip', /^about (?!you\b|the (?:role|job|position|opportunity|team))|additional information|pay transparency|take care of|our people|life at|interview process|benefit|perks|we offer|what you.?ll get|about (us|the company|our)|equal (opportunity|employment)|compensation|salary|pay range|how to apply|our (values|culture|commitment)|why (join|work)|who we are|privacy|accommodation|disclaimer|diversity|eeo/i],
+  ['req', /expect (?:from|of) you|we expect|we.?re looking for|about you$|your (?:background|profile|experience)|require|qualif|must have|you have|you.?ll (need|bring)|what you bring|who you are|skills|experience|education|knowledge|looking for|competenc|credential|minimum/i],
   ['duty', /responsib|duties|you.?ll (do|be doing)|what you will do|the role|role overview|day.to.day|job (summary|description)|overview|key (tasks|activities)|position (summary|purpose)|essential functions|your impact/i],
 ];
 const isHeading = (l) => l.length < 75 && !/^•/.test(l) && !/[.;,]$/.test(l) && (l.endsWith(':') || l.split(' ').length <= 9);
@@ -116,10 +122,13 @@ const LEAD = /\b(direct reports|people manage|supervis\w+|(?:manag|lead|led|buil
 const DEGREE = /\b(bachelor|master|associate.?s? degree|b\.?s\.?c?\b|m\.?s\.?\b(?= in| degree)|college degree|degree in|ph\.?d|high school|ged)\b/i;
 
 export function readRequirements(description) {
-  let section = null, sawReq = false; const out = [];
-  for (const rawLine of description.split('\n')) {
-    const line = rawLine.trim(); if (!line) continue;
-    if (isHeading(line)) { const h = HEAD.find(([, re]) => re.test(line)); if (h) { section = h[0]; sawReq ||= section === 'req'; continue; } }
+  let section = null, sawReq = false, listed = false; const out = []; const lines = description.split('\n').map((l) => l.trim()).filter(Boolean);
+  const headingOf = (l) => (isHeading(l) ? HEAD.find(([, re]) => re.test(l))?.[0] : undefined);
+  if (lines.some((l) => ['req', 'duty'].includes(headingOf(l)))) section = 'skip'; // with headings, whatever comes before the first one is about the employer
+  for (const line of lines) {
+    const found = headingOf(line); if (found) { section = found; listed = false; sawReq ||= section === 'req'; continue; }
+    if (line.startsWith('•')) listed = true;
+    else if (listed && line.length > 120 && section !== 'skip') section = 'skip'; // a long paragraph after a list is the company text at the end
     if (section === 'skip') continue;
     const pieces = line.startsWith('•') || line.length < 220 ? [line.replace(/^[•*-]\s*/, '')] : line.split(/(?<=[.;])\s+(?=[A-Z])/);
     for (const text of pieces) {
@@ -199,9 +208,13 @@ export function eligibility(job, p) {
   return out;
 }
 
+// The person's side is the same for every job, so it is worked out once.
+const ready = new WeakMap();
+const prepared = (p) => { if (!ready.has(p)) ready.set(p, { have: profileSkills(p), lines: evidenceLines(p) }); return ready.get(p); };
+
 // judged: requirements the AI compared by meaning (see judge.js). Without it, the built-in rules compare them.
 export function scoreJob(job, p, judged = null) {
-  const have = profileSkills(p), lines = evidenceLines(p);
+  const { have, lines } = prepared(p);
   const reqs = judged ? judged.requirements : readRequirements(job.description || '').map((r) => rate(r, p, have, lines));
   const weight = { req: 2, pref: 1, duty: 0.75 }; let got = 0, all = 0;
   for (const r of reqs) if (r.match !== 'check') { got += weight[r.kind] * r.score; all += weight[r.kind]; }
@@ -209,6 +222,7 @@ export function scoreJob(job, p, judged = null) {
   const fit = scored.length >= 3 ? Math.round((100 * got) / all) : null;
   const terms = eligibility(job, p); const wanted = [...new Set(findSkills(`${job.title}\n${reqs.map((r) => r.text).join('\n')}`))];
   const gaps = reqs.filter((r) => r.kind === 'req' && r.match === 'no');
+  const compared = scored.filter((r) => r.kind !== 'duty').length, unclear = reqs.filter((r) => r.match === 'check' && r.kind === 'req').length;
   const reasons = []; let level = fit === null ? null : fit >= 78 ? 3 : fit >= 58 ? 2 : 1;
   const blocker = terms.find((t) => t.blocks); const where = locationFit(job, p);
   if (level !== null) {
@@ -218,8 +232,10 @@ export function scoreJob(job, p, judged = null) {
     if (gaps.length >= 3 && level === 3) level = 2;
     if (judged?.role === 'different') { level = 1; reasons.push('The work is a different kind of role than the ones chosen.'); }
     else if (!judged && p.targetRoles.length && titleRelevance(job.title, p.targetRoles) < 0.6) { level = Math.min(level, 2); reasons.push('The title points to a different kind of role than the ones chosen.'); }
+    if (!judged && level === 3 && (compared < 4 || unclear > compared)) { level = 2; reasons.push('Only part of the requirements could be compared by keywords, so read the posting before you trust the score.'); }
     const age = job.posted ? (Date.now() - new Date(job.posted)) / 86400000 : 0;
-    if (age > 45) { level = Math.max(1, level - 1); reasons.push(`Posted about ${Math.round(age)} days ago, so it may be well along or closed.`); }
+    if (age > 180) { level = 1; reasons.push(`Posted about ${Math.round(age / 30)} months ago. It may be a standing advert, so ask if it is still open.`); }
+    else if (age > 45) { level = Math.max(1, level - 1); reasons.push(`Posted about ${Math.round(age)} days ago, so it may be well along or closed.`); }
     if (p.sponsorship === 'yes' && !terms.some((t) => t.code.startsWith('sponsor'))) reasons.push('Visa sponsorship is not mentioned. Ask before you apply.');
     if (where === 'near') reasons.push('Same state as you want, but another city. Check the distance.');
     if (where === 'maybe') reasons.push('The exact location is not clear from the posting.');

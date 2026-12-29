@@ -3,12 +3,13 @@ import { pool } from '../net.js';
 import { boards } from './boards.js';
 import { readPostings } from './page.js';
 import { fetchPage } from '../net.js';
-import { directory, statePortals } from './directory.js';
+import { directory, localSites, statePortals } from './directory.js';
 import { searchTerms, titleRelevance, locationFit, stateOf } from '../match.js';
 
 export const jobId = (source, ref) => createHash('sha256').update(`${source}|${ref}`).digest('hex').slice(0, 20);
 const FRESH = 6 * 3600 * 1000;
-const DETAILS_PER_SOURCE = 12;
+const DETAILS_PER_SOURCE = 20;
+const PLACE = { yes: 2, near: 1, maybe: 1 };
 
 const readBoard = (s, q) => (s.kind === 'page'
   ? fetchPage(s.page).then(({ url, html }) => readPostings(html, url))
@@ -27,14 +28,14 @@ export async function runSearch(db, profileId, profile, custom = [], onProgress 
   const picked = all.filter((s) => !s.browserOnly && !profile.skipSources.includes(s.id)
     && (s.area === 'US' || !s.area || profile.locations.some((l) => stateOf(l) === s.area)));
   const query = { terms: searchTerms(profile.targetRoles), locations: profile.locations, remote: profile.remote };
-  let done = 0;
+  let done = 0; const start = Date.now();
   const report = await pool(picked, 6, async (s) => {
     const row = { id: s.id, name: s.name, sector: s.sector, read: 0, kept: 0 };
     try {
       const jobs = await readBoard(s, query);
       row.read = jobs.length;
       const wanted = jobs.map((j) => ({ ...j, source: s.id, employer: j.employer || s.name, sector: s.sector, area: s.area, rel: titleRelevance(j.title, profile.targetRoles) }))
-        .filter((j) => j.rel >= 0.5 && locationFit(j, profile) !== 'no').sort((a, b) => b.rel - a.rel);
+        .filter((j) => j.rel >= 0.5 && locationFit(j, profile) !== 'no').sort((a, b) => PLACE[locationFit(b, profile)] - PLACE[locationFit(a, profile)] || b.rel - a.rel);
       const known = db.prepare('SELECT data, fetched FROM jobs WHERE id = ?');
       await pool(wanted.slice(0, boards[s.kind]?.detail ? DETAILS_PER_SOURCE : 200), 3, async (j) => {
         if (!j.description && boards[s.kind]?.detail) {
@@ -46,16 +47,32 @@ export async function runSearch(db, profileId, profile, custom = [], onProgress 
         }
         if (!j.description || locationFit(j, profile) === 'no') return; // the full posting can name the real location
         const id = saveJob(db, s.id, j);
-        db.prepare('INSERT INTO matches (profile_id, job_id, seen) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET seen = excluded.seen').run(profileId, id, Date.now());
+        db.prepare('INSERT INTO matches (profile_id, job_id, seen) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET seen = excluded.seen, closed = 0').run(profileId, id, Date.now());
         row.kept++;
       });
+      if (s.kind === 'page' || boards[s.kind].full) dropMissing(db, profileId, s.id, new Set(jobs.map((j) => jobId(s.id, j.ref))), start);
     } catch (e) {
       row.error = e.name === 'TimeoutError' ? 'Took too long to answer.' : /fetch failed/i.test(e.message) ? 'Could not be reached.' : e.message;
     }
     onProgress(++done, picked.length);
     return row;
   });
+  dropOld(db, profileId);
   return report;
+}
+
+// Jobs the employer took down leave the list. One the person started on stays, marked as closed.
+function dropMissing(db, profileId, sourceId, listed, start) {
+  const rows = db.prepare('SELECT m.job_id id, a.id app FROM matches m JOIN jobs j ON j.id = m.job_id LEFT JOIN applications a ON a.job_id = m.job_id AND a.profile_id = m.profile_id WHERE m.profile_id = ? AND j.source = ? AND m.seen < ?').all(profileId, sourceId, start);
+  for (const { id, app } of rows) {
+    if (!app) db.prepare('DELETE FROM matches WHERE profile_id = ? AND job_id = ?').run(profileId, id);
+    else if (!listed.has(id)) db.prepare('UPDATE matches SET closed = 1 WHERE profile_id = ? AND job_id = ?').run(profileId, id);
+  }
+}
+// Other boards only return what was searched for, so their jobs leave after 30 days without being seen. Jobs the person added stay.
+function dropOld(db, profileId) {
+  db.prepare("DELETE FROM matches WHERE profile_id = ? AND seen < ? AND job_id IN (SELECT id FROM jobs WHERE source NOT LIKE 'added-%') AND job_id NOT IN (SELECT job_id FROM applications WHERE profile_id = ?)").run(profileId, Date.now() - 30 * 86400000, profileId);
+  db.prepare('DELETE FROM jobs WHERE id NOT IN (SELECT job_id FROM matches) AND id NOT IN (SELECT job_id FROM applications)').run();
 }
 
 // Sites that don't offer a feed: opened by the person with the search filled in.
@@ -70,6 +87,7 @@ export function outsideLinks(profile) {
     { name: 'City, county and state jobs', url: `https://www.governmentjobs.com/jobs?keyword=${q}&location=${l}` },
     { name: 'USAJOBS', url: `https://www.usajobs.gov/Search/Results?k=${q}&l=${l}` },
     { name: 'LinkedIn', url: `https://www.linkedin.com/jobs/search/?keywords=${q}&location=${l}` },
+    ...states.flatMap((s) => (localSites[s] || []).map(([name, url]) => ({ name, url, local: s }))),
     ...people.map((s) => ({ name: s.name, url: `${boards[s.kind].url(s)}?q=${encodeURIComponent(query)}` })),
     { name: 'Indeed', url: `https://www.indeed.com/jobs?q=${q}&l=${l}` },
   ];

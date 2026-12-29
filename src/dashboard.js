@@ -4,7 +4,7 @@ const daysSince = (t) => Math.floor((Date.now() - new Date(t)) / DAY);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function buildDashboard(p, jobs, apps, lastSearch) {
-  const open = jobs.filter((j) => !j.status); const good = open.filter((j) => j.outlook === 'Good'), fair = open.filter((j) => j.outlook === 'Fair');
+  const open = jobs.filter((j) => !j.status && !j.closed); const good = open.filter((j) => j.outlook === 'Good'), fair = open.filter((j) => j.outlook === 'Fair');
   const count = (...s) => apps.filter((a) => s.includes(a.status)).length;
   const stages = [['Resume ready', count('draft')], ['Approved, not sent', count('approved')], ['Applied', count('applied')], ['Interview', count('interview')], ['Offer', count('offer')], ['Closed', count('rejected', 'withdrawn')]].map(([name, n]) => ({ name, n }));
 
@@ -18,7 +18,7 @@ export function buildDashboard(p, jobs, apps, lastSearch) {
   if (!p.jobs.length) add('Add a resume', 'Everything else is built from it.', 'profile');
   if (!p.targetRoles.length || !(p.locations.length || p.remote)) add('Choose job titles and locations', 'The search needs both.', 'profile');
   const ready = !todo.length;
-  for (const a of apps.filter((x) => x.status === 'approved').slice(0, 3)) add(`Send your application to ${a.employer}`, `You approved ${a.title}, but it is not marked as sent.`, `applications/${a.id}`);
+  for (const a of apps.filter((x) => x.status === 'approved' && !x.closed).slice(0, 3)) add(`Send your application to ${a.employer}`, `You approved ${a.title}, but it is not marked as sent.`, `applications/${a.id}`);
   for (const a of apps.filter((x) => x.status === 'interview').slice(0, 2)) add(`Prepare for ${a.employer}`, `Reread the resume you sent for ${a.title}.`, `applications/${a.id}`);
   for (const a of apps.filter((x) => x.status === 'applied' && daysSince(x.updated) >= 10).slice(0, 2)) add(`Follow up with ${a.employer}`, `No change for ${daysSince(a.updated)} days on ${a.title}.`, `applications/${a.id}`);
   if (ready && !lastSearch) add('Run the first search', 'It takes about a minute or two.', 'jobs');

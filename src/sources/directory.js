@@ -73,6 +73,7 @@ export const directory = [
   sr('nielseniq', 'NielsenIQ', 'Technology and products', 'NielsenIQ'),
   gh('bandwidth', 'Bandwidth (Raleigh)', 'Technology and products'),
   gh('pendo', 'Pendo (Raleigh)', 'Technology and products'),
+  gh('levitate', 'Levitate (Raleigh)', 'Technology and products'),
   gh('epicgames', 'Epic Games (Cary)', 'Technology and products'),
   gh('airbnb', 'Airbnb', 'Technology and products'),
   gh('airtable', 'Airtable', 'Technology and products'),
@@ -142,3 +143,8 @@ export const directory = [
 // State job portals. Most have no open feed, so the app links to them.
 const portals = `AL personnel.alabama.gov|AK dot.alaska.gov|AZ azstatejobs.azdoa.gov|AR arcareers.arkansas.gov|CA jobs.ca.gov|CO colorado.gov/jobs|CT jobapscloud.com|DE jobapscloud.com|FL peoplefirst.myflorida.com|GA careers.georgia.gov|HI jobs.hawaii.gov|ID governmentjobs.com|IL illinois.jobs2web.com|IN indianacareers.com|IA governmentjobs.com|KS jobs.ks.gov|KY personnel.ky.gov|LA jobs.la.gov|ME maine.gov/bhr/home|MD dbm.maryland.gov/jobseekers|MA mass.gov/masscareers|MI michigan.gov/mdcs|MN mn.gov/mmb/careers|MS mspb.ms.gov|MO mocareers.mo.gov|MT statecareers.mt.gov|NE statejobs.nebraska.gov|NV nvjobs.nv.gov|NH das.nh.gov/hr/jobs.aspx|NJ nj.gov/csc|NM spo.state.nm.us|NY statejobs.ny.gov|NC nc.wd108.myworkdayjobs.com/NC_Careers|ND nd.gov/omb/public/careers|OH careers.ohio.gov|OK okgov.wd1.myworkdayjobs.com|OR oregon.wd5.myworkdayjobs.com/SOR_External_Career_Site|PA employment.pa.gov|RI apply.ri.gov|SC jobs.sc.gov|SD bhr.sd.gov/jobseekers|TN tn.gov/hr/job-applicants.html|TX workintexas.com|UT statejobs.utah.gov|VT careers.vermont.gov|VA jobs.virginia.gov|WA careers.wa.gov|WV personnel.wv.gov|WI wisc.jobs`;
 export const statePortals = Object.fromEntries(portals.split('|').map((x) => { const [s, u] = x.split(' '); return [s, `https://${u}`]; }));
+
+// Large employers in a state whose sites can't be searched from here. Each address was opened and answered.
+export const localSites = {
+  NC: [['Red Hat', 'https://www.redhat.com/en/jobs'], ['Cisco', 'https://careers.cisco.com'], ['Lenovo', 'https://jobs.lenovo.com'], ['NetApp', 'https://careers.netapp.com'], ['Fidelity', 'https://jobs.fidelity.com'], ['First Citizens Bank', 'https://jobs.firstcitizens.com'], ['Truist', 'https://careers.truist.com'], ['Bank of America', 'https://careers.bankofamerica.com'], ['Wells Fargo', 'https://www.wellsfargojobs.com'], ['Labcorp', 'https://careers.labcorp.com'], ['RTI International', 'https://www.rti.org/careers'], ['Duke University and Health', 'https://careers.duke.edu'], ['UNC Chapel Hill', 'https://unc.peopleadmin.com'], ['NC State University', 'https://jobs.ncsu.edu']],
+};
