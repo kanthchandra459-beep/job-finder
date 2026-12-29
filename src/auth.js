@@ -26,10 +26,19 @@ export function createSession(db, userId) {
 }
 
 export const readSession = (db, token) => token && db.prepare(
-  'SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires > ?',
+  'SELECT u.id, u.email, u.confirmed FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.expires > ?',
 ).get(sha(token), Date.now());
 
 export const endSession = (db, token) => token && db.prepare('DELETE FROM sessions WHERE token = ?').run(sha(token));
+
+// One-time links sent by email. A new one replaces the last of its kind, and only a hash is stored.
+export function createLink(db, userId, kind) {
+  const token = randomBytes(32).toString('base64url');
+  db.prepare('DELETE FROM email_links WHERE expires < ? OR (user_id = ? AND kind = ?)').run(Date.now(), userId, kind);
+  db.prepare('INSERT INTO email_links VALUES (?, ?, ?, ?)').run(sha(token), userId, kind, Date.now() + (kind === 'reset' ? DAY / 24 : DAY));
+  return token;
+}
+export const useLink = (db, token, kind) => db.prepare('DELETE FROM email_links WHERE token = ? AND kind = ? AND expires > ? RETURNING user_id').get(sha(String(token || '')), kind, Date.now())?.user_id;
 
 export function rateLimiter(max, windowMs) {
   const hits = new Map();

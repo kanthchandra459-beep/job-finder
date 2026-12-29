@@ -1,8 +1,14 @@
 // Outbound requests. Job board APIs have fixed hosts; careers pages are addresses that a
 // user typed, so those must never reach this machine or its private network.
+import { createHash, randomUUID } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns';
+import { mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import https from 'node:https';
 import { BlockList, isIP } from 'node:net';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { gunzip, gzip } from 'node:zlib';
 
 const blocked = new BlockList();
 for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
@@ -90,6 +96,20 @@ function send(url, { method = 'GET', body, headers = {} }) {
     redirect: 'error',
     signal: AbortSignal.timeout(60000),
   });
+}
+
+// Whole job lists are public and the same for everyone, so all accounts share a copy for an hour.
+let shelf = null;
+export function keepFeeds(dir) { shelf = dir; mkdirSync(dir, { recursive: true }); }
+export function dropOldFeeds() { if (shelf) for (const f of readdirSync(shelf)) if (Date.now() - statSync(join(shelf, f)).mtimeMs > FEED_AGE) rmSync(join(shelf, f), { force: true }); }
+const FEED_AGE = 3600_000; const pack = promisify(gzip), unpack = promisify(gunzip);
+export async function fetchFeed(url) {
+  if (!shelf) return fetchJson(url);
+  const file = join(shelf, `${createHash('sha256').update(url).digest('hex').slice(0, 32)}.gz`);
+  try { if (Date.now() - statSync(file).mtimeMs < FEED_AGE) return JSON.parse(await unpack(await readFile(file))); } catch { /* not kept yet, or damaged: read it again */ }
+  const data = await fetchJson(url);
+  try { const part = `${file}.${randomUUID()}`; await writeFile(part, await pack(JSON.stringify(data), { level: 1 })); await rename(part, file); } catch (e) { console.error('Job list not kept:', e.message); }
+  return data;
 }
 
 export async function pool(items, size, fn) {

@@ -16,9 +16,10 @@ for (const kind of ['uncaughtException', 'unhandledRejection']) process.on(kind,
 const { openDb } = await import('./db.js');
 const { createApp } = await import('./app.js');
 const { startBackups } = await import('./backup.js');
+const { keepFeeds, dropOldFeeds } = await import('./net.js');
 
 const port = Number(process.env.PORT || 4310), host = process.env.HOST || '127.0.0.1'; const db = openDb(dir);
-const server = createApp(db).listen(port, host, () => { startBackups(db, dir); console.log(`Job Finder is running. Open http://localhost:${port} in your browser.`); });
+const server = createApp(db).listen(port, host, () => { startBackups(db, dir); keepFeeds(join(dir, 'cache')); dropOldFeeds(); setInterval(dropOldFeeds, 1800_000).unref(); console.log(`Job Finder is running. Open http://localhost:${port} in your browser.`); });
 server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `Port ${port} is in use. Job Finder may already be running at http://localhost:${port}` : e.message); process.exit(1); });
 
 let closing = false;

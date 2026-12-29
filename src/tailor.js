@@ -63,7 +63,7 @@ export function buildVariants(p, job) {
     const skills = p.skills.map((s, i) => ({ s, i, r: skillRank(s) })).sort((a, b) => b.r - a.r || a.i - b.i).map((x) => x.s);
     const r = {
       ...v, headline: v.key === 'full' ? p.headline || p.jobs[0]?.title || '' : headlineFor(p, job), summary: summarize(p, score, rank, v.key, job),
-      skills: skills.slice(0, v.key === 'full' ? 150 : 32), jobs, projects: v.key === 'full' ? p.projects : [...p.projects].sort((a, b) => rank(b) - rank(a)).slice(0, 4),
+      skills: skills.slice(0, v.key === 'full' ? 150 : 32), jobs, projects: v.key === 'full' ? p.projects : [...p.projects].sort((a, b) => rank(b) - rank(a)).slice(0, 6),
       awards: [...p.awards].sort((a, b) => rank(b) - rank(a)), awardsFirst: v.key === 'lead' && p.awards.length > 0,
       certifications: p.certifications, education: p.education, rejected: [],
     };

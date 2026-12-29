@@ -2,12 +2,13 @@ import express from 'express';
 import { randomInt } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { hashPassword, checkPassword, decoyHash, createSession, readSession, endSession, rateLimiter } from './auth.js';
+import { hashPassword, checkPassword, decoyHash, createSession, readSession, endSession, createLink, useLink, rateLimiter } from './auth.js';
 import { Profile, emptyProfile } from './profile.js';
 import { fileToText, textToProfile } from './resume.js';
 import { checkKey, readResume, wordResume, AiError } from './ai.js';
 import { judge, current } from './judge.js';
 import { pool } from './net.js';
+import { mailReady, sendLink } from './mail.js';
 import { directory, SECTORS } from './sources/directory.js';
 import { boards } from './sources/boards.js';
 import { inspectCareersPage, readJobLink } from './sources/page.js';
@@ -49,7 +50,7 @@ export function createApp(db) {
   const cookie = (res, token, age) => res.cookie('jf', token, { httpOnly: true, sameSite: 'lax', secure: Boolean(process.env.SECURE_COOKIES), maxAge: age, path: '/' });
   const creds = (b) => { const email = String(b?.email || '').trim().toLowerCase(), password = String(b?.password || ''); need(/^\S+@\S+\.\S+$/.test(email) && email.length < 200, 400, 'Enter a full email address.'); need(password.length <= 200, 400, 'That password is too long.'); return { email, password }; };
 
-  app.get('/api/me', (req, res) => res.json({ user: req.user ? { email: req.user.email } : null, ai: Boolean(req.user && aiFor(req.user.id)), usajobs: boards.usajobs.ready(), needsCode: Boolean(process.env.SIGNUP_CODE), sectors: SECTORS }));
+  app.get('/api/me', (req, res) => res.json({ user: req.user ? { email: req.user.email, confirmed: Boolean(req.user.confirmed) } : null, mail: mailReady(), contact: process.env.CONTACT_EMAIL || null, ai: Boolean(req.user && aiFor(req.user.id)), usajobs: boards.usajobs.ready(), needsCode: Boolean(process.env.SIGNUP_CODE), sectors: SECTORS }));
   app.post('/api/signup', async (req, res) => {
     need(signLimit(req.ip), 429, 'Too many tries. Wait 15 minutes.');
     const { email, password } = creds(req.body);
@@ -57,7 +58,8 @@ export function createApp(db) {
     need(password.length >= 10, 400, 'Use a password of at least 10 characters.');
     const pass = await hashPassword(password);
     need(!db.prepare('SELECT 1 FROM users WHERE email = ?').get(email), 409, 'That email already has an account. Sign in instead.');
-    const { lastInsertRowid } = db.prepare('INSERT INTO users (id, email, pass, created) VALUES (?, ?, ?, ?)').run(newId(), email, pass, now());
+    const { lastInsertRowid } = db.prepare('INSERT INTO users (id, email, pass, created, confirmed) VALUES (?, ?, ?, ?, ?)').run(newId(), email, pass, now(), mailReady() ? 0 : 1);
+    if (mailReady()) mailTo({ id: lastInsertRowid, email }, 'confirm');
     cookie(res, createSession(db, lastInsertRowid), 30 * 86400000); res.json({ ok: true });
   });
   app.post('/api/login', async (req, res) => {
@@ -67,6 +69,23 @@ export function createApp(db) {
     need(u && ok, 401, 'That email and password do not match.');
     cookie(res, createSession(db, u.id), 30 * 86400000); res.json({ ok: true });
   });
+  // Links go out in the background, and the answer is the same whether or not the email has an account.
+  const mailLimit = rateLimiter(3, 60 * 60000);
+  const mailTo = (u, kind) => { if (mailLimit(`${kind}-${u.id}`)) sendLink(kind, u.email, createLink(db, u.id, kind)).catch((e) => console.error('Email not sent:', e.message)); };
+  app.post('/api/forgot', (req, res) => {
+    need(signLimit(req.ip), 429, 'Too many tries. Wait 15 minutes.'); need(mailReady(), 400, 'This copy of the app can not send email. Ask the person who runs it to reset the password.');
+    const u = db.prepare('SELECT id, email FROM users WHERE email = ?').get(creds(req.body).email); if (u) mailTo(u, 'reset'); res.json({ ok: true });
+  });
+  app.post('/api/reset', async (req, res) => {
+    need(signLimit(req.ip), 429, 'Too many tries. Wait 15 minutes.'); const next = String(req.body?.next || ''); need(next.length >= 10 && next.length <= 200, 400, 'Use a new password of at least 10 characters.');
+    const pass = await hashPassword(next); const id = useLink(db, req.body?.token, 'reset'); need(id, 400, 'This link was used already or is too old. Ask for a new one.');
+    db.prepare('UPDATE users SET pass = ?, confirmed = 1 WHERE id = ?').run(pass, id); db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id); // signs out every device
+    cookie(res, createSession(db, id), 30 * 86400000); res.json({ ok: true });
+  });
+  app.post('/api/confirm', (req, res) => {
+    need(signLimit(req.ip), 429, 'Too many tries. Wait 15 minutes.'); const id = useLink(db, req.body?.token, 'confirm'); need(id, 400, 'This link was used already or is too old. Sign in to get a new one.');
+    db.prepare('UPDATE users SET confirmed = 1 WHERE id = ?').run(id); res.json({ ok: true });
+  });
   app.post('/api/logout', (req, res) => { endSession(db, req.token); cookie(res, '', 0); res.json({ ok: true }); });
 
   app.use('/api', (req, res, next) => next(req.user ? undefined : new Problem(401, 'Sign in first.')));
@@ -74,6 +93,9 @@ export function createApp(db) {
     need(accountLimit(`own-${req.user.id}`), 429, 'Too many tries. Wait 15 minutes.');
     need(await checkPassword(String(req.body?.password || '').slice(0, 200), db.prepare('SELECT pass FROM users WHERE id = ?').get(req.user.id).pass), 403, 'That password is not right.');
   };
+  app.post('/api/confirm-again', (req, res) => { need(mailReady(), 400, 'This copy of the app can not send email.'); if (!req.user.confirmed) mailTo(req.user, 'confirm'); res.json({ ok: true }); });
+  // Until the email is confirmed, an account can only be confirmed or deleted.
+  app.use('/api', (req, res, next) => next(req.user.confirmed || !mailReady() || (req.method === 'DELETE' && req.path === '/me') ? undefined : new Problem(403, 'Confirm your email first.')));
   app.post('/api/password', async (req, res) => {
     await checkOwn(req); const next = String(req.body?.next || ''); need(next.length >= 10 && next.length <= 200, 400, 'Use a new password of at least 10 characters.');
     db.prepare('UPDATE users SET pass = ? WHERE id = ?').run(await hashPassword(next), req.user.id);
@@ -193,7 +215,7 @@ export function createApp(db) {
   app.post('/api/profiles/:pid/search', (req, res) => {
     const p = getProfile(req); need(p.targetRoles.length, 400, 'Add at least one job title to look for.'); need(p.locations.length || p.remote, 400, 'Add a location, or turn on remote jobs.');
     if (searches.get(p.id)?.running) return res.json({ ok: true });
-    need([...searches.values()].filter((s) => s.running).length < 5, 503, 'Several searches are running. Try again in a minute.');
+    need([...searches.values()].filter((s) => s.running).length < Number(process.env.SEARCHES_AT_ONCE || 5), 503, 'Several searches are running. Try again in a minute.');
     need(searchLimit(req.user.id), 429, 'That is a lot of searches. Try again in an hour.');
     const userId = req.user.id; const state = { running: true, done: 0, total: 0, report: null }; searches.set(p.id, state);
     runSearch(db, p.id, p, customSources(req.user.id), (done, total) => Object.assign(state, { done, total }))

@@ -39,6 +39,8 @@ Profile and posting text is sent to Anthropic. The default model, Claude Opus 5.
 
 ## Forgotten password
 
+If email is set up, use **Forgot password?** on the sign-in page. Otherwise:
+
 On the computer that runs the app, open a terminal in its folder and run `npm run reset-password -- you@example.com`. It prints a new password.
 
 ## Backups
@@ -57,7 +59,15 @@ Passwords are hashed with scrypt, sessions are HttpOnly cookies, accounts can't 
 
 ## Hosting it for other people
 
-The `Dockerfile` runs it on any container host. Serve it over HTTPS, keep `/app/data` on a disk that lasts, set `SECRET_KEY`, use `/healthz` as the health check, and set `SIGNUP_CODE` if only invited people should join. Before opening it to the public, add password reset by email, backups on another machine, disk encryption and a privacy notice: it holds people's resumes and API keys.
+The `Dockerfile` runs it on any container host. Serve it over HTTPS, keep `/app/data` on a disk that lasts, set `SECRET_KEY`, use `/healthz` as the health check, and set `SIGNUP_CODE` if only invited people should join. 
+
+For accounts other people can rely on, also set `APP_URL`, `CONTACT_EMAIL`, `RESEND_API_KEY` and `MAIL_FROM` (see `.env.example`). New accounts then confirm their email before they can use the app, and a forgotten password is reset by email. Sending to other people needs a domain verified with [Resend](https://resend.com).
+
+- **Memory:** use a server with at least 1 GB. One search peaks near 600 MB and three at once near 700 MB. On 1 GB, set `PLACES_AT_ONCE=3` and `SEARCHES_AT_ONCE=2`. Public job lists are shared between accounts for an hour.
+- **One copy only:** the database is a file, so run a single instance.
+- **Backups:** turn on the host's own daily disk snapshots as well. The daily copies in `data/backups` are inside them and are safe to restore. Keep `SECRET_KEY` somewhere else too.
+- **Railway:** add a volume at `/app/data` and set `RAILWAY_RUN_UID=0`, because its volumes belong to root.
+- **Privacy notice and terms:** plain-language pages are at `#/privacy` and `#/terms`. They describe what the app does, but they are not legal advice. Have them checked before you open it to the public.
 
 ## Limits
 

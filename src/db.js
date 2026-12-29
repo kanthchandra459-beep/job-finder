@@ -12,9 +12,11 @@ export function openDb(dir = process.env.DATA_DIR || './data') {
     PRAGMA busy_timeout = 5000;
     PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, pass TEXT NOT NULL, created TEXT NOT NULL);
+      id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, pass TEXT NOT NULL, created TEXT NOT NULL, confirmed INTEGER NOT NULL DEFAULT 1);
     CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS email_links (
+      token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS profiles (
       id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       data TEXT NOT NULL, updated TEXT NOT NULL);
@@ -47,6 +49,7 @@ export function openDb(dir = process.env.DATA_DIR || './data') {
   `);
   // Changes to databases made by earlier versions.
   if (!db.prepare('PRAGMA table_info(matches)').all().some((c) => c.name === 'closed')) db.exec('ALTER TABLE matches ADD COLUMN closed INTEGER NOT NULL DEFAULT 0');
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'confirmed')) db.exec('ALTER TABLE users ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 1');
   db.vault = openVault(dir);
   const open = db.prepare("SELECT user_id, key FROM ai_settings WHERE key LIKE 'sk-ant-%'").all();
   for (const r of open) db.prepare('UPDATE ai_settings SET key = ? WHERE user_id = ?').run(db.vault.seal(r.key), r.user_id);

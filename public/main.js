@@ -25,8 +25,37 @@ function auth(isNew = true) {
   const email = h('input', { type: 'email', autocomplete: 'email', required: true }), pass = h('input', { type: 'password', autocomplete: isNew ? 'new-password' : 'current-password', required: true, minlength: isNew ? 10 : 1 }), code = h('input', { autocomplete: 'off' });
   show(h('div.auth', h('div.stack', h('h1', 'Find jobs you can get, and show employers why'), h('ul', h('li', 'Searches the careers sites of state government, hospitals, product companies and any employer you add'), h('li', 'Compares every listed requirement with the resume and shows the gaps'), h('li', 'Makes three versions of the resume for each job, using only true facts'), h('li', 'Never applies for you: you approve each application and send it yourself'))),
     h('form.panel.stack', { onsubmit: act(async () => { await api(isNew ? '/signup' : '/login', { method: 'POST', body: { email: email.value, password: pass.value, code: code.value } }); await boot(); }) },
-      h('h2', isNew ? 'Create an account' : 'Sign in'), field('Email', email), field('Password', pass, isNew && 'At least 10 characters'), isNew && S.me?.needsCode && field('Invite code', code), h('button.main', isNew ? 'Create account' : 'Sign in'), h('button.link', { type: 'button', onclick: () => auth(!isNew) }, isNew ? 'I already have an account' : 'Create a new account'))));
+      h('h2', isNew ? 'Create an account' : 'Sign in'), field('Email', email), field('Password', pass, isNew && 'At least 10 characters'), isNew && S.me?.needsCode && field('Invite code', code), h('button.main', isNew ? 'Create account' : 'Sign in'), isNew && h('p.soft.small', 'By creating an account you agree to the ', h('a', { href: '#/terms' }, 'terms'), ' and the ', h('a', { href: '#/privacy' }, 'privacy notice'), '.'), h('div.row', h('button.link', { type: 'button', onclick: () => auth(!isNew) }, isNew ? 'I already have an account' : 'Create a new account'), !isNew && h('button.link', { type: 'button', onclick: forgot }, 'Forgot password?')))));
 }
+const single = (title, ...x) => { bar.replaceChildren(); show(h('div.single.stack', h('h1', title), ...x)); };
+function forgot() {
+  const email = h('input', { type: 'email', autocomplete: 'email', required: true }); const back = h('button.link', { type: 'button', onclick: () => auth(false) }, 'Back to sign in');
+  if (!S.me?.mail) return single('Reset your password', h('p', 'This copy of the app does not send email. On the computer that runs it, open a terminal in the app folder and run:'), h('p', h('code', 'npm run reset-password -- you@example.com')), h('div', back));
+  single('Reset your password', h('form.panel.stack', { onsubmit: act(async () => { await api('/forgot', { method: 'POST', body: { email: email.value } }); single('Check your email', h('p', `If ${email.value} has an account, a link to choose a new password is on its way. It works for 1 hour.`), h('div', back)); }) }, field('Email', email), h('div.row', h('button.main', 'Send the link'), back)));
+}
+function resetView(token) {
+  const next = h('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 });
+  single('Choose a new password', h('form.panel.stack', { onsubmit: act(async () => { await api('/reset', { method: 'POST', body: { token, next: next.value } }); toast('Password changed. Other devices were signed out.'); history.replaceState(null, '', '#/home'); await boot(); }) }, field('New password', next, 'At least 10 characters'), h('div', h('button.main', 'Save password'))));
+}
+const confirmView = (token) => single('Confirm your email', h('div', h('button.main', { onclick: act(async () => { await api('/confirm', { method: 'POST', body: { token } }); toast('Email confirmed.'); history.replaceState(null, '', '#/home'); await boot(); }) }, 'Confirm my email')));
+const waitingView = () => single('Check your email', h('p', `Open the link we sent to ${S.me.user.email} to confirm it is yours. Then come back here.`), h('div.row', h('button.main', { onclick: boot }, 'I confirmed it'), h('button', { onclick: act(async () => { await api('/confirm-again', { method: 'POST' }); toast('Sent again. Look in the spam folder too.'); }) }, 'Send it again'), h('button.link', { onclick: act(async () => { await api('/logout', { method: 'POST' }); boot(); }) }, 'Sign out')));
+
+// ---------- Privacy and terms ----------
+const legal = (title, parts) => { single(title, ...parts.flatMap(([t, ...ps]) => [h('h2', t), ...ps.map((p) => h('p', p))]), h('div', h('a.btn', { href: '#/home' }, 'Back to Job Finder'))); scrollTo(0, 0); };
+const contact = () => (S.me?.contact ? `Write to ${S.me.contact}.` : 'Ask the person who runs this copy of the app.');
+const privacyView = () => legal('Privacy notice', [
+  ['What is stored', 'Your email, a scrambled form of your password, the profiles and resumes you add, the jobs found for you, your applications and their history, and a Claude API key if you add one. The key is encrypted. A cookie keeps you signed in for 30 days. There are no ads and no tracking.', 'Files you upload are read and then dropped. Only the text that goes into the profile is kept.'],
+  ['Who else receives it', 'Employers: searches send job titles, places and the app\'s own address to their job boards. Your name and resume are never sent to them by the app. You send applications yourself.', 'Anthropic: only when AI is on, the text of your resume and of job postings is sent to its Claude service, which keeps it under Anthropic\'s own terms, for the current model up to 30 days.', S.me?.mail ? 'Resend: delivers account emails, so it receives your email address and the message.' : 'Email: this copy sends no email.', 'The company that hosts the app stores its data. Nothing is sold.'],
+  ['How long it is kept', 'Until you delete it. Deleting your account removes your data from the app at once. Daily backups of the database are replaced after seven backup days, and the host may keep its own copies a little longer.'],
+  ['Your choices', 'On the Account page you can download everything or delete the account. You can remove a person or an API key at any time. Add someone else\'s resume only if they agreed to it.'],
+  ['Questions', contact()]]);
+const termsView = () => legal('Terms of use', [
+  ['What the app does', 'It finds job postings, compares them with a resume and helps word that resume. It never applies for you. Fit and outlook are estimates, not a promise of an interview or a job.'],
+  ['Your part', 'Be at least 18. Use true information, and check every resume before you send it. Add other people only with their agreement. Do not try to break the app, reach other people\'s data, or use it to collect postings in bulk.'],
+  ['Postings', 'They come from employers\' own sites and can be out of date or wrong. The employer\'s page is what counts.'],
+  ['Cost', 'If you add your own Claude API key, Anthropic bills you. The monthly limit in the app is based on estimates, so set one in the Claude Console too.'],
+  ['No warranty', 'The app is provided as it is and can stop or change. As far as the law allows, the person who runs it is not liable for losses from using it.'],
+  ['Questions', contact()]]);
 
 // ---------- Profile ----------
 async function profileView() {
@@ -224,13 +253,16 @@ function accountView() {
   show(h('div.stack', h('h1', 'Account'), h('p.soft', S.me.user.email),
     h('form.panel.stack', { onsubmit: act(async () => { await api('/password', { method: 'POST', body: { password: old.value, next: next.value } }); old.value = next.value = ''; toast('Password changed. Other devices were signed out.'); }) }, h('h2', 'Change password'), h('div.grid2', field('Current password', old), field('New password', next, 'At least 10 characters')), h('div', h('button.main', 'Change password'))),
     h('section.panel.stack', h('h2', 'Download your data'), h('p.soft', 'Every profile, application and resume version in one file.'), h('div', h('a.btn', { href: '/api/export', download: 'job-finder-data.json' }, 'Download'))),
-    h('form.panel.stack', { onsubmit: act(async () => { await api('/me', { method: 'DELETE', body: { password: del.value } }); localStorage.removeItem('pid'); location.hash = ''; boot(); }) }, h('h2', 'Delete this account'), h('p.soft', 'Removes everyone in it, with their resumes and applications. This cannot be undone.'), field('Password', del), h('div', h('button', 'Delete account')))));
+    h('form.panel.stack', { onsubmit: act(async () => { await api('/me', { method: 'DELETE', body: { password: del.value } }); localStorage.removeItem('pid'); location.hash = ''; boot(); }) }, h('h2', 'Delete this account'), h('p.soft', 'Removes everyone in it, with their resumes and applications. This cannot be undone.'), field('Password', del), h('div', h('button', 'Delete account'))), h('p.small', h('a', { href: '#/privacy' }, 'Privacy notice'), ' · ', h('a', { href: '#/terms' }, 'Terms of use'))));
 }
 
 // ---------- Start ----------
 let last = '';
 async function route() {
+  const [, open, token] = location.hash.split('/'); const page = { privacy: privacyView, terms: termsView, reset: token && (() => resetView(token)), confirm: token && (() => confirmView(token)) }[open];
+  if (page && !(S.leave && !S.leave())) { S.leave = null; last = location.hash; return page(); }
   if (!S.me?.user) return auth();
+  if (S.me.mail && !S.me.user.confirmed) return waitingView();
   if (S.leave && !S.leave()) { history.replaceState(null, '', last); return; }
   S.leave = null; clearTimeout(poll); clearTimeout(checkPoll); last = location.hash; const [, at = 'home', id] = location.hash.split('/'); drawBar(at || 'home');
   try { await ({ home: homeView, jobs: () => jobsView(id), applications: () => (id ? appView(id) : appsView()), profile: profileView, places: placesView, ai: aiView, account: accountView }[at] || homeView)(); if (!id) scrollTo(0, 0); }
@@ -238,7 +270,9 @@ async function route() {
 }
 async function boot() {
   try { S.me = await api('/me'); } catch (e) { return show(h('div.panel', e.message)); }
+  if (/^#\/(privacy|terms|reset|confirm)\b/.test(location.hash) && (!S.me.user || /reset|confirm/.test(location.hash))) return route();
   if (!S.me.user) return auth(!localStorage.getItem('pid'));
+  if (S.me.mail && !S.me.user.confirmed) return route();
   S.people = await api('/profiles'); if (!S.people.length) { const { id } = await api('/profiles', { method: 'POST', body: {} }); S.people = await api('/profiles'); setPerson(id); location.hash = '#/profile'; }
   if (!S.people.some((x) => x.id === S.pid)) setPerson(S.people[0].id); route();
 }

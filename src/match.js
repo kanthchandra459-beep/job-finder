@@ -238,6 +238,7 @@ export function scoreJob(job, p, judged = null) {
     else if (age > 45) { level = Math.max(1, level - 1); reasons.push(`Posted about ${Math.round(age)} days ago, so it may be well along or closed.`); }
     if (p.sponsorship === 'yes' && !terms.some((t) => t.code.startsWith('sponsor'))) reasons.push('Visa sponsorship is not mentioned. Ask before you apply.');
     if (where === 'near') reasons.push('Same state as you want, but another city. Check the distance.');
+    if (where === 'yes' && job.remote && statesIn(job.location || '').length && !p.locations.some((l) => statesIn(job.location).includes(stateOf(l))) && !/\bremote|work from home|telework|telecommut|virtual/i.test(`${job.title} ${job.location} ${job.description}`)) { if (level === 3) level = 2; reasons.push(`The employer's listing is marked remote, but it names ${job.location} and the text never mentions remote work. Ask before you apply.`); }
     if (where === 'maybe') reasons.push('The exact location is not clear from the posting.');
   } else reasons.push('The posting lists too few specific requirements to score.');
   if (job.closes && job.closes < new Date().toISOString().slice(0, 10)) reasons.unshift(`The closing date was ${job.closes}.`);

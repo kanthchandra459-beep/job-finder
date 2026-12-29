@@ -29,13 +29,14 @@ export async function runSearch(db, profileId, profile, custom = [], onProgress 
     && (s.area === 'US' || !s.area || profile.locations.some((l) => stateOf(l) === s.area)));
   const query = { terms: searchTerms(profile.targetRoles), locations: profile.locations, remote: profile.remote };
   let done = 0; const start = Date.now();
-  const report = await pool(picked, 6, async (s) => {
+  const report = await pool(picked, Number(process.env.PLACES_AT_ONCE || 6), async (s) => {
     const row = { id: s.id, name: s.name, sector: s.sector, read: 0, kept: 0 };
     try {
       const jobs = await readBoard(s, query);
       row.read = jobs.length;
-      const wanted = jobs.map((j) => ({ ...j, source: s.id, employer: j.employer || s.name, sector: s.sector, area: s.area, rel: titleRelevance(j.title, profile.targetRoles) }))
-        .filter((j) => j.rel >= 0.5 && locationFit(j, profile) !== 'no').sort((a, b) => PLACE[locationFit(b, profile)] - PLACE[locationFit(a, profile)] || b.rel - a.rel);
+      const wanted = jobs.map((j) => [j, titleRelevance(j.title, profile.targetRoles)]).filter(([, rel]) => rel >= 0.5)
+        .map(([{ text, ...j }, rel]) => ({ ...j, description: j.description || text?.(), source: s.id, employer: j.employer || s.name, sector: s.sector, area: s.area, rel }))
+        .filter((j) => locationFit(j, profile) !== 'no').sort((a, b) => PLACE[locationFit(b, profile)] - PLACE[locationFit(a, profile)] || b.rel - a.rel);
       const known = db.prepare('SELECT data, fetched FROM jobs WHERE id = ?');
       await pool(wanted.slice(0, boards[s.kind]?.detail ? DETAILS_PER_SOURCE : 200), 3, async (j) => {
         if (!j.description && boards[s.kind]?.detail) {

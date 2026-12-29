@@ -56,7 +56,7 @@ export async function readJobLink(address) {
   } else if (cfg) {
     const all = await boards[cfg.kind].list(cfg, { terms: [''], locations: [], remote: true });
     const hit = all.find((j) => address.includes(j.ref));
-    if (hit) return { ...hit, employer: cfg.slug, ...(hit.description ? {} : await boards[cfg.kind].detail(cfg, hit)) };
+    if (hit) { const { text, ...job } = hit; return { ...job, employer: cfg.slug, ...(text ? { description: text() } : job.description ? {} : await boards[cfg.kind].detail(cfg, job)) }; }
   }
   const { url, html } = await fetchPage(address);
   return readPostings(html, url)[0] || null;

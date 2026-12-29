@@ -1,8 +1,8 @@
 // Public job feeds that employers' own careers pages run on. Each entry has:
 //   match(text)  finds a board address in a web address or page and returns its settings
 //   full         list() returns every opening, so a job that is missing from it has closed
-//   list(cfg, query) returns jobs; a job without a description is completed by detail()
-import { fetchJson } from '../net.js';
+//   list(cfg, query) returns jobs, with text() for the description because most jobs never need it; a job without a description is completed by detail()
+import { fetchFeed, fetchJson } from '../net.js';
 import { htmlToText } from '../text.js';
 
 const enc = encodeURIComponent;
@@ -21,10 +21,10 @@ export const boards = {
       || t.match(/(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io\/([\w-]+)/i)),
     url: (c) => `https://job-boards.greenhouse.io/${c.slug}`,
     async list(c) {
-      const r = await fetchJson(`https://boards-api.greenhouse.io/v1/boards/${enc(c.slug)}/jobs?content=true`);
+      const r = await fetchFeed(`https://boards-api.greenhouse.io/v1/boards/${enc(c.slug)}/jobs?content=true`);
       return (r.jobs || []).map((j) => ({
         ref: String(j.id), title: j.title, location: j.location?.name || '', url: j.absolute_url, applyUrl: j.absolute_url,
-        posted: iso(j.first_published || j.updated_at), description: htmlToText(j.content),
+        posted: iso(j.first_published || j.updated_at), text: () => htmlToText(j.content),
       }));
     },
   },
@@ -33,13 +33,13 @@ export const boards = {
     match: (t) => slug(t.match(/jobs\.lever\.co\/([\w.-]+)/i)),
     url: (c) => `https://jobs.lever.co/${c.slug}`,
     async list(c) {
-      const r = await fetchJson(`https://api.lever.co/v0/postings/${enc(c.slug)}?mode=json`);
+      const r = await fetchFeed(`https://api.lever.co/v0/postings/${enc(c.slug)}?mode=json`);
       return (r || []).map((j) => ({
         ref: j.id, title: j.text, location: (j.categories?.allLocations || [j.categories?.location]).filter(Boolean).join('; '),
         remote: j.workplaceType === 'remote', url: j.hostedUrl, applyUrl: j.applyUrl || j.hostedUrl, posted: iso(j.createdAt),
         type: j.categories?.commitment || '',
         pay: j.salaryRange?.min ? `${j.salaryRange.currency || ''} ${j.salaryRange.min} to ${j.salaryRange.max}`.trim() : '',
-        description: [htmlToText(j.description), ...(j.lists || []).map((l) => `${l.text}\n${htmlToText(l.content)}`), htmlToText(j.additional)].filter(Boolean).join('\n\n'),
+        text: () => [htmlToText(j.description), ...(j.lists || []).map((l) => `${l.text}\n${htmlToText(l.content)}`), htmlToText(j.additional)].filter(Boolean).join('\n\n'),
       }));
     },
   },
@@ -48,12 +48,12 @@ export const boards = {
     match: (t) => slug(t.match(/jobs\.ashbyhq\.com\/([\w.%-]+)/i)),
     url: (c) => `https://jobs.ashbyhq.com/${c.slug}`,
     async list(c) {
-      const r = await fetchJson(`https://api.ashbyhq.com/posting-api/job-board/${enc(decodeURIComponent(c.slug))}?includeCompensation=true`);
+      const r = await fetchFeed(`https://api.ashbyhq.com/posting-api/job-board/${enc(decodeURIComponent(c.slug))}?includeCompensation=true`);
       return (r.jobs || []).filter((j) => j.isListed !== false).map((j) => ({
         ref: j.id, title: j.title, location: [j.location, ...(j.secondaryLocations || []).map((l) => l.location)].filter(Boolean).join('; '),
         remote: j.workplaceType ? j.workplaceType === 'Remote' : Boolean(j.isRemote), // isRemote is also set on hybrid jobs
          url: j.jobUrl, applyUrl: j.applyUrl || j.jobUrl, posted: iso(j.publishedAt), type: j.employmentType || '',
-        pay: j.compensation?.compensationTierSummary || '', description: j.descriptionPlain || htmlToText(j.descriptionHtml),
+        pay: j.compensation?.compensationTierSummary || '', text: () => j.descriptionPlain || htmlToText(j.descriptionHtml),
       }));
     },
   },
